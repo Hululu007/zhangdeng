@@ -39,6 +39,7 @@ data class TvSettingsUiState(
     val liveChannelUpIsNext: Boolean = true,
     val audioPassthroughEnabled: Boolean = true,
     val voiceEnhanceEnabled: Boolean = false,
+    val vodPrefetchEnabled: Boolean = true,
     val homeSections: List<HomeSectionPref> = TvHomeSectionPolicy.TV_DEFAULT_SECTIONS,
     val deviceAudioSummary: String = "",
     val deviceOsSummary: String = "",
@@ -101,8 +102,14 @@ class TvSettingsViewModel @Inject constructor(
 
     val uiState: StateFlow<TvSettingsUiState> = combine(
         combine(repo.observeSourceConfigs(), repo.observeLiveSources(), repo.observeActiveLiveSourceId()) { a, b, c -> Triple(a, b, c) },
-        combine(prefs.launchDirectlyToLive, prefs.liveChannelUpIsNext, prefs.audioPassthroughEnabled, prefs.voiceEnhanceEnabled) { a, b, c, d ->
-            listOf(a, b, c, d)
+        combine(
+            prefs.launchDirectlyToLive,
+            prefs.liveChannelUpIsNext,
+            prefs.audioPassthroughEnabled,
+            prefs.voiceEnhanceEnabled,
+            prefs.vodPrefetchEnabled
+        ) { a, b, c, d, e ->
+            listOf(a, b, c, d, e)
         },
         prefs.tvHomeSectionPrefs,
         combine(statusFlow, updateFlow, progressFlow, cacheSizeFlow) { s, u, p, c -> listOf(s, u, p, c) }
@@ -115,6 +122,7 @@ class TvSettingsViewModel @Inject constructor(
             liveChannelUpIsNext = flags[1],
             audioPassthroughEnabled = flags[2],
             voiceEnhanceEnabled = flags[3],
+            vodPrefetchEnabled = flags[4],
             homeSections = TvHomeSectionPolicy.resolveSections(sections),
             deviceAudioSummary = audioSummary,
             deviceOsSummary = osSummary,
@@ -139,6 +147,12 @@ class TvSettingsViewModel @Inject constructor(
 
     fun toggleVoiceEnhance() = viewModelScope.launch {
         prefs.setVoiceEnhanceEnabled(!uiState.value.voiceEnhanceEnabled)
+    }
+
+    fun toggleVodPrefetch() = viewModelScope.launch {
+        val next = !uiState.value.vodPrefetchEnabled
+        prefs.setVodPrefetchEnabled(next)
+        statusFlow.value = if (next) "已开启多线程分片预取（晚高峰防卡顿，遇限流自动降级）" else "已关闭多线程分片预取"
     }
 
     fun toggleHomeSection(id: String) = viewModelScope.launch {

@@ -406,6 +406,15 @@ fun TvSettingsScreen(
                                 )
                             }
                         }
+                        item { SubHeader("播放缓冲与晚高峰防卡顿") }
+                        item {
+                            ToggleSettingRow(
+                                title = "多线程分片预取",
+                                description = "晚高峰并发预拉后续视频分片以突破单连接限速，遇站点限流自动降级为单线程",
+                                enabled = state.vodPrefetchEnabled,
+                                onToggle = viewModel::toggleVodPrefetch
+                            )
+                        }
                         item { SubHeader("存储清理与版本更新") }
                         item {
                             ActionSettingRow(

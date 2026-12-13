@@ -13,9 +13,16 @@ import android.os.Bundle
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -60,9 +67,14 @@ import com.reel.core.model.PlayRoute
 import com.reel.core.model.WatchHistory
 import com.reel.core.player.HeaderExtractor
 import com.reel.core.player.ReelPlayerController
+import com.reel.core.player.RouteCooldownRegistry
 import com.reel.core.player.SkipIntroOutroPolicy
+import com.reel.core.player.VodPlaybackOptions
+import com.reel.phone.ui.motion.LamplitMotion
+import com.reel.phone.ui.motion.lamplitPressable
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import javax.inject.Inject
@@ -76,6 +88,7 @@ class PlayerActivity : ComponentActivity() {
     @Inject lateinit var dlnaCaster: com.reel.core.player.dlna.DlnaCaster
     @Inject lateinit var offlineCacheManager: com.reel.core.data.offline.OfflineCacheManager
     @Inject lateinit var lanSyncEngine: com.reel.core.data.sync.LanSyncEngine
+    @Inject lateinit var prefs: com.reel.core.database.prefs.ReelPreferences
 
     private lateinit var controller: ReelPlayerController
     private var isPortraitMode: Boolean = false
@@ -135,6 +148,7 @@ class PlayerActivity : ComponentActivity() {
                     dlnaCaster = dlnaCaster,
                     offlineCacheManager = offlineCacheManager,
                     lanSyncEngine = lanSyncEngine,
+                    prefs = prefs,
                     siteName = siteName,
                     vodId = vodId,
                     posterUrl = cachedMedia?.posterUrl,
@@ -289,6 +303,7 @@ private fun PlayerScreen(
     dlnaCaster: com.reel.core.player.dlna.DlnaCaster,
     offlineCacheManager: com.reel.core.data.offline.OfflineCacheManager,
     lanSyncEngine: com.reel.core.data.sync.LanSyncEngine,
+    prefs: com.reel.core.database.prefs.ReelPreferences,
     siteName: String,
     vodId: String,
     posterUrl: String?,
@@ -378,20 +393,29 @@ private fun PlayerScreen(
     val skipPolicy = remember { SkipIntroOutroPolicy(introSeconds = 0) }
     var playerInstance by remember { mutableStateOf(controller.exoPlayer) }
 
-    fun handleFailureAndAutoSwitch(reason: String, fallbackMsg: String) {
+    fun handleFailureAndAutoSwitch(reason: String, fallbackMsg: String, isRebuffer: Boolean = false) {
         failoverTimeoutJob?.cancel()
         val currentSite = activeSiteKey
         if (activeRouteIdx !in failedIndices) failedIndices.add(activeRouteIdx)
+        if (isRebuffer) {
+            RouteCooldownRegistry.markCongested(currentSite)
+        }
         scope.launch { onPlaybackFailed(currentSite, reason) }
 
-        val nextIdx = currentRoutes.indices.firstOrNull { idx ->
+        val candidateIndices = currentRoutes.indices.filter { idx ->
             idx !in failedIndices && currentRoutes[idx].routeType != com.reel.core.model.RouteType.CLOUD_DRIVE
         }
+        val nextIdx = candidateIndices.firstOrNull { !RouteCooldownRegistry.isCooledDown(currentRoutes[it].siteKey) }
+            ?: candidateIndices.firstOrNull()
         if (nextIdx != null) {
             val nextRoute = currentRoutes[nextIdx]
             val nextEp = nextRoute.episodes.firstOrNull { it.index == activeEpIndex } ?: nextRoute.episodes.firstOrNull()
             if (nextEp != null) {
-                errorMsg = "当前线路不可用，已自动切换至 ${nextRoute.siteName}…"
+                errorMsg = if (isRebuffer) {
+                    "当前线路卡顿严重，已自动切换至 ${nextRoute.siteName}…"
+                } else {
+                    "当前线路不可用，已自动切换至 ${nextRoute.siteName}…"
+                }
                 activeRouteIdx = nextIdx
                 activeSiteKey = nextRoute.siteKey
                 activeFlag = nextRoute.flag
@@ -403,7 +427,11 @@ private fun PlayerScreen(
         }
         if (!crossSourceSearched && title.isNotBlank()) {
             crossSourceSearched = true
-            errorMsg = "当前源线路不可用，正在自动搜索其他可用影视源…"
+            errorMsg = if (isRebuffer) {
+                "当前线路卡顿严重，正在自动搜索更流畅的影视源…"
+            } else {
+                "当前源线路不可用，正在自动搜索其他可用影视源…"
+            }
             scope.launch {
                 val expanded = runCatching { onSearchMoreRoutes(currentRoutes) }.getOrDefault(currentRoutes)
                 val existingKeys = currentRoutes.map { "${it.siteKey}|${it.flag}|${it.vodId}" }.toSet()
@@ -411,7 +439,7 @@ private fun PlayerScreen(
                     "${r.siteKey}|${r.flag}|${r.vodId}" !in existingKeys &&
                         r.routeType != com.reel.core.model.RouteType.CLOUD_DRIVE &&
                         r.episodes.isNotEmpty()
-                }
+                }.sortedBy { RouteCooldownRegistry.isCooledDown(it.siteKey) }
                 if (newlyFound.isNotEmpty()) {
                     val startNewIdx = currentRoutes.size
                     currentRoutes = currentRoutes + newlyFound
@@ -428,11 +456,17 @@ private fun PlayerScreen(
                         return@launch
                     }
                 }
-                errorMsg = fallbackMsg
+                if (!isRebuffer) {
+                    errorMsg = fallbackMsg
+                } else {
+                    errorMsg = null
+                }
             }
             return
         }
-        errorMsg = fallbackMsg
+        if (!isRebuffer) {
+            errorMsg = fallbackMsg
+        }
     }
 
     LaunchedEffect(activeUrl, activeSiteKey, activeFlag, cellularAllowed) {
@@ -495,6 +529,8 @@ private fun PlayerScreen(
             val routeHeaders = currentRoutes.getOrNull(activeRouteIdx)?.headers.orEmpty() + resolved.headers
             val req = HeaderExtractor.extract(targetUrl, routeHeaders)
             val siteAtLaunch = activeSiteKey
+            val prefetchEnabled = runCatching { prefs.vodPrefetchEnabled.first() }.getOrDefault(true)
+            controller.configureVodOptions(VodPlaybackOptions(prefetchEnabled = prefetchEnabled))
             val launchResumePos = positionMs.takeIf { it > 3_000L } ?: if (activeUrl == initialUrl) startPositionMs else 0L
             playerInstance = controller.play(
                 request = req,
@@ -506,6 +542,11 @@ private fun PlayerScreen(
                 onError = { err ->
                     val detail = ReelPlayerController.formatPlaybackError(err)
                     handleFailureAndAutoSwitch(err.errorCodeName, "当前线路播放失败，请切换其他线路\n($detail)")
+                },
+                onSevereRebuffer = { reason ->
+                    if (isPlaying && cellularPromptMode == null && !isLiveStream) {
+                        handleFailureAndAutoSwitch(reason, "当前线路卡顿严重，请切换其他线路", isRebuffer = true)
+                    }
                 }
             )
             isPlaying = true
@@ -552,6 +593,8 @@ private fun PlayerScreen(
     var dragBasePosMs by remember { mutableLongStateOf(0L) }
     var dragDeltaMs by remember { mutableLongStateOf(0L) }
     var dragTargetPosMs by remember { mutableLongStateOf(0L) }
+    var doubleTapHint by remember { mutableStateOf<String?>(null) } // "rw" | "ff" | null
+    var doubleTapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     Box(
         modifier = Modifier
@@ -590,10 +633,24 @@ private fun PlayerScreen(
                     }
                 )
             }
-            .pointerInput(speeds, speedIdx, drawerMode, isLiveStream) {
+            .pointerInput(speeds, speedIdx, drawerMode, isLiveStream, durationMs) {
                 detectTapGestures(
                     onTap = {
                         if (drawerMode != null) drawerMode = null else controlsVisible = !controlsVisible
+                    },
+                    onDoubleTap = { offset ->
+                        if (drawerMode != null || isLiveStream || durationMs <= 0L) return@detectTapGestures
+                        val isRightHalf = offset.x >= size.width / 2f
+                        val delta = if (isRightHalf) 10_000L else -10_000L
+                        val target = (controller.currentPositionMs() + delta).coerceIn(0L, durationMs)
+                        controller.seekTo(target)
+                        positionMs = target
+                        doubleTapHint = if (isRightHalf) "ff" else "rw"
+                        doubleTapJob?.cancel()
+                        doubleTapJob = scope.launch {
+                            delay(650L)
+                            doubleTapHint = null
+                        }
                     },
                     onPress = { offset ->
                         val isRightHalf = offset.x >= size.width / 2f
@@ -634,14 +691,18 @@ private fun PlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        if (longPressMode != null) {
+        AnimatedVisibility(
+            visible = longPressMode != null,
+            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.90f, animationSpec = tween(160, easing = LamplitMotion.CinemaEasing)),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.92f, animationSpec = tween(120)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 24.dp)
+        ) {
             Surface(
                 color = Color(0xCC16130F),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 24.dp)
+                shape = RoundedCornerShape(18.dp)
             ) {
                 Text(
                     text = if (longPressMode == "ff") "2.0× 快进中 ››" else "‹‹ 2.0× 快退中",
@@ -653,7 +714,34 @@ private fun PlayerScreen(
             }
         }
 
-        if (isDraggingSeek) {
+        AnimatedVisibility(
+            visible = doubleTapHint != null,
+            enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.86f, animationSpec = tween(160, easing = LamplitMotion.CinemaEasing)),
+            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(160)),
+            modifier = Modifier
+                .align(if (doubleTapHint == "ff") Alignment.CenterEnd else Alignment.CenterStart)
+                .padding(horizontal = 56.dp)
+        ) {
+            Surface(
+                color = Color(0xCC16130F),
+                shape = RoundedCornerShape(22.dp)
+            ) {
+                Text(
+                    text = if (doubleTapHint == "ff") "+10s ››" else "‹‹ -10s",
+                    color = ReelColors.Lamp,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isDraggingSeek,
+            enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.92f, animationSpec = tween(150, easing = LamplitMotion.CinemaEasing)),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.94f, animationSpec = tween(120)),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
             val deltaSec = ((dragTargetPosMs - dragBasePosMs) / 1000L)
             val deltaLabel = when {
                 deltaSec > 0 -> "+${deltaSec}s"
@@ -662,8 +750,7 @@ private fun PlayerScreen(
             }
             Surface(
                 color = Color(0xD916130F),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.align(Alignment.Center)
+                shape = RoundedCornerShape(14.dp)
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -686,16 +773,21 @@ private fun PlayerScreen(
             }
         }
 
-        if (errorMsg != null) {
+        AnimatedVisibility(
+            visible = errorMsg != null,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.95f, animationSpec = tween(180, easing = LamplitMotion.CinemaEasing)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            val msg = errorMsg.orEmpty()
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .align(Alignment.Center)
                     .background(ReelColors.Ink2.copy(alpha = 0.92f), RoundedCornerShape(8.dp))
                     .padding(horizontal = 22.dp, vertical = 14.dp)
             ) {
-                Text(text = errorMsg!!, color = ReelColors.Paper, fontSize = 13.5.sp)
-                if (routes.size > 1 && !errorMsg!!.startsWith("正在解析")) {
+                Text(text = msg, color = ReelColors.Paper, fontSize = 13.5.sp)
+                if (routes.size > 1 && !msg.startsWith("正在解析")) {
                     Spacer(Modifier.height(10.dp))
                     Button(
                         onClick = { drawerMode = "route" },
@@ -709,8 +801,8 @@ private fun PlayerScreen(
 
         AnimatedVisibility(
             visible = controlsVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(200, easing = LamplitMotion.CinemaEasing)),
+            exit = fadeOut(tween(220, easing = LamplitMotion.ExitEasing)),
             modifier = Modifier.fillMaxSize()
         ) {
             Box(
@@ -777,20 +869,32 @@ private fun PlayerScreen(
                     }
                 }
 
-                // Center Play/Pause
-                IconButton(
-                    onClick = { isPlaying = controller.togglePlayPause() },
+                // Center Play/Pause with tactile spring + icon crossfade
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(62.dp)
-                        .background(ReelColors.Ink.copy(alpha = 0.5f), CircleShape)
+                        .size(64.dp)
+                        .background(ReelColors.Ink.copy(alpha = 0.56f), CircleShape)
+                        .lamplitPressable(scaleDown = 0.88f, hapticOnClick = true) {
+                            isPlaying = controller.togglePlayPause()
+                        }
                 ) {
-                    Icon(
-                        if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                        contentDescription = "播放/暂停",
-                        tint = ReelColors.Paper,
-                        modifier = Modifier.size(32.dp)
-                    )
+                    AnimatedContent(
+                        targetState = isPlaying,
+                        transitionSpec = {
+                            (fadeIn(tween(130)) + scaleIn(initialScale = 0.82f, animationSpec = tween(150))) togetherWith
+                                (fadeOut(tween(110)) + scaleOut(targetScale = 0.85f, animationSpec = tween(110)))
+                        },
+                        label = "player_center_play_pause"
+                    ) { playing ->
+                        Icon(
+                            if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "播放/暂停",
+                            tint = ReelColors.Paper,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
                 }
 
                 // Bottom bar
@@ -881,14 +985,25 @@ private fun PlayerScreen(
             }
         }
 
-        // Right-side Drawer for Routes or Episodes
-        if (drawerMode != null) {
+        // Right-side Drawer for Routes or Episodes with smooth slide-in
+        AnimatedVisibility(
+            visible = drawerMode != null,
+            enter = slideInHorizontally(
+                animationSpec = tween(240, easing = LamplitMotion.CinemaEasing),
+                initialOffsetX = { it }
+            ) + fadeIn(tween(180)),
+            exit = slideOutHorizontally(
+                animationSpec = tween(200, easing = LamplitMotion.ExitEasing),
+                targetOffsetX = { it }
+            ) + fadeOut(tween(150)),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(280.dp)
+        ) {
             Surface(
-                color = ReelColors.Ink.copy(alpha = 0.95f),
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .width(280.dp)
+                color = ReelColors.Ink.copy(alpha = 0.96f),
+                modifier = Modifier.fillMaxSize()
             ) {
                 Column(Modifier.padding(20.dp)) {
                     Text(

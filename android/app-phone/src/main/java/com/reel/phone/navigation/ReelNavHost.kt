@@ -1,8 +1,17 @@
 package com.reel.phone.navigation
 
 import android.net.Uri
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -14,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -33,6 +43,7 @@ import com.reel.phone.ui.me.MeCollectionScreen
 import com.reel.phone.ui.me.MeScreen
 import com.reel.phone.ui.me.SettingsScreen
 import com.reel.phone.ui.me.TvRemoteConfigScreen
+import com.reel.phone.ui.motion.LamplitMotion
 import com.reel.phone.ui.search.SearchScreen
 import com.reel.phone.ui.shortdrama.ShortDramaScreen
 import com.reel.phone.ui.sources.SourcesScreen
@@ -67,14 +78,38 @@ fun ReelNavHost() {
     Scaffold(
         containerColor = ReelColors.Ink,
         bottomBar = {
-            if (showTopNav && !isWideScreen) {
+            AnimatedVisibility(
+                visible = showTopNav && !isWideScreen,
+                enter = slideInVertically(
+                    animationSpec = tween(220, easing = LamplitMotion.CinemaEasing),
+                    initialOffsetY = { it }
+                ) + fadeIn(tween(180)),
+                exit = slideOutVertically(
+                    animationSpec = tween(180, easing = LamplitMotion.ExitEasing),
+                    targetOffsetY = { it }
+                ) + fadeOut(tween(140))
+            ) {
                 NavigationBar(containerColor = ReelColors.Ink.copy(alpha = 0.96f)) {
                     TopTab.entries.forEach { tab ->
                         val selected = currentRoute == tab.route
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.12f else 1f,
+                            animationSpec = LamplitMotion.TactileSpring,
+                            label = "tab_icon_scale_${tab.route}"
+                        )
                         NavigationBarItem(
                             selected = selected,
                             onClick = { navigateToTab(tab) },
-                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            icon = {
+                                Icon(
+                                    tab.icon,
+                                    contentDescription = tab.label,
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
+                                )
+                            },
                             label = { Text(tab.label) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = ReelColors.Lamp,
@@ -123,13 +158,48 @@ fun ReelNavHost() {
                 VerticalDivider(color = ReelColors.Line)
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
+            val topRoutes = TopTab.entries.map { it.route }.toSet()
             NavHost(
                 navController = navController,
                 startDestination = TopTab.HOME.route,
-                enterTransition = { EnterTransition.None },
-                exitTransition = { ExitTransition.None },
-                popEnterTransition = { EnterTransition.None },
-                popExitTransition = { ExitTransition.None }
+                enterTransition = {
+                    val isTabSwitch = initialState.destination.route in topRoutes && targetState.destination.route in topRoutes
+                    if (isTabSwitch) {
+                        fadeIn(tween(LamplitMotion.TAB_CROSSFADE_MS, easing = LamplitMotion.CinemaEasing)) +
+                            scaleIn(
+                                initialScale = 0.985f,
+                                animationSpec = tween(LamplitMotion.TAB_CROSSFADE_MS, easing = LamplitMotion.CinemaEasing)
+                            )
+                    } else {
+                        slideInHorizontally(
+                            animationSpec = tween(LamplitMotion.SCREEN_PUSH_MS, easing = LamplitMotion.CinemaEasing),
+                            initialOffsetX = { it / 5 }
+                        ) + fadeIn(tween(LamplitMotion.SCREEN_PUSH_MS, easing = LamplitMotion.CinemaEasing))
+                    }
+                },
+                exitTransition = {
+                    val isTabSwitch = initialState.destination.route in topRoutes && targetState.destination.route in topRoutes
+                    if (isTabSwitch) {
+                        fadeOut(tween(140, easing = LamplitMotion.ExitEasing))
+                    } else {
+                        scaleOut(
+                            targetScale = 0.965f,
+                            animationSpec = tween(LamplitMotion.SCREEN_PUSH_MS, easing = LamplitMotion.CinemaEasing)
+                        ) + fadeOut(tween(180, easing = LamplitMotion.ExitEasing))
+                    }
+                },
+                popEnterTransition = {
+                    scaleIn(
+                        initialScale = 0.965f,
+                        animationSpec = tween(LamplitMotion.SCREEN_POP_MS, easing = LamplitMotion.CinemaEasing)
+                    ) + fadeIn(tween(LamplitMotion.SCREEN_POP_MS, easing = LamplitMotion.CinemaEasing))
+                },
+                popExitTransition = {
+                    slideOutHorizontally(
+                        animationSpec = tween(LamplitMotion.SCREEN_POP_MS, easing = LamplitMotion.CinemaEasing),
+                        targetOffsetX = { it / 4 }
+                    ) + fadeOut(tween(180, easing = LamplitMotion.ExitEasing))
+                }
             ) {
                 composable(TopTab.HOME.route) {
                     HomeScreen(

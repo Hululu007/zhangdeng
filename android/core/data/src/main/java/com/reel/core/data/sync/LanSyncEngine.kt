@@ -59,6 +59,7 @@ data class LanSyncUiState(
     val localIp: String = "",
     val serverPort: Int = 0,
     val trustedPeers: List<SyncPeer> = emptyList(),
+    val knownFamilyPeers: List<SyncPeer> = emptyList(),
     val nearbyPeers: List<SyncPeer> = emptyList(),
     val isSyncing: Boolean = false,
     val lastSyncTimeMs: Long = 0L,
@@ -91,6 +92,8 @@ class LanSyncEngine @Inject constructor(
     val sourcesChangedTick: StateFlow<Int> = _sourcesChangedTick.asStateFlow()
 
     private val peersMap = ConcurrentHashMap<String, SyncPeer>()
+    private val knownFamilyPeersMap = ConcurrentHashMap<String, SyncPeer>()
+    @Volatile private var knownPeersLoadedForFamily: String? = null
     private val syncMutex = Mutex()
 
     @Volatile private var running = false
@@ -150,6 +153,7 @@ class LanSyncEngine @Inject constructor(
         val sec = prefs.lanSyncFamilySecret.first()
         val ip = detectLocalIpv4().orEmpty()
         val port = serverSocket?.localPort ?: 0
+        ensureKnownPeersLoaded(fid, devId)
         publishPeerSnapshot(
             enabled = enabled,
             deviceId = devId,
@@ -159,6 +163,31 @@ class LanSyncEngine @Inject constructor(
             localIp = ip,
             serverPort = port
         )
+    }
+
+    private suspend fun ensureKnownPeersLoaded(familyId: String, myDeviceId: String) {
+        if (familyId.isBlank()) {
+            knownFamilyPeersMap.clear()
+            knownPeersLoadedForFamily = ""
+            return
+        }
+        if (knownPeersLoadedForFamily == familyId) return
+        knownFamilyPeersMap.clear()
+        val raw = prefs.getLanSyncKnownPeersJson()
+        if (raw.isNotBlank()) {
+            val saved = runCatching { json.decodeFromString<List<SyncPeer>>(raw) }.getOrDefault(emptyList())
+            saved.filter { it.familyId == familyId && it.deviceId != myDeviceId && it.deviceId.isNotBlank() }
+                .forEach { knownFamilyPeersMap[it.deviceId] = it }
+        }
+        knownPeersLoadedForFamily = familyId
+    }
+
+    private fun persistKnownFamilyPeersAsync() {
+        val snapshot = knownFamilyPeersMap.values.toList()
+        scope.launch {
+            val encoded = runCatching { json.encodeToString(snapshot) }.getOrDefault("")
+            prefs.saveLanSyncKnownPeersJson(encoded)
+        }
     }
 
     suspend fun ensureFamilyGroupCreated(): Pair<String, String> {
@@ -172,6 +201,12 @@ class LanSyncEngine @Inject constructor(
         val fid = familyId.trim()
         val sec = familySecret.trim()
         require(fid.isNotBlank() && sec.isNotBlank()) { "家庭码与密钥不能为空" }
+        val prevFid = _uiState.value.familyId
+        if (prevFid != fid) {
+            knownFamilyPeersMap.clear()
+            knownPeersLoadedForFamily = null
+            prefs.saveLanSyncKnownPeersJson("")
+        }
         prefs.joinSyncFamily(fid, sec)
         refreshIdentityState()
         broadcastBeaconOnce()
@@ -180,6 +215,9 @@ class LanSyncEngine @Inject constructor(
     }
 
     suspend fun leaveFamily() {
+        knownFamilyPeersMap.clear()
+        knownPeersLoadedForFamily = ""
+        prefs.saveLanSyncKnownPeersJson("")
         prefs.leaveSyncFamily()
         refreshIdentityState()
         _uiState.value = _uiState.value.copy(lastStatus = "已退出家庭同步组")
@@ -579,7 +617,7 @@ class LanSyncEngine @Inject constructor(
                     if (beacon.deviceId.isBlank() || beacon.deviceId == myId || beacon.port <= 0) continue
                     val host = packet.address?.hostAddress.orEmpty()
                     if (host.isBlank() || host == "127.0.0.1") continue
-                    peersMap[beacon.deviceId] = SyncPeer(
+                    val peer = SyncPeer(
                         deviceId = beacon.deviceId,
                         deviceName = beacon.deviceName.ifBlank { beacon.deviceType.name },
                         deviceType = beacon.deviceType,
@@ -588,6 +626,15 @@ class LanSyncEngine @Inject constructor(
                         port = beacon.port,
                         lastSeenAt = System.currentTimeMillis()
                     )
+                    peersMap[beacon.deviceId] = peer
+                    val curFamily = _uiState.value.familyId
+                    if (curFamily.isNotBlank() && peer.familyId == curFamily) {
+                        val prev = knownFamilyPeersMap[peer.deviceId]
+                        knownFamilyPeersMap[peer.deviceId] = peer
+                        if (prev == null || prev.deviceName != peer.deviceName || prev.host != peer.host || prev.port != peer.port) {
+                            persistKnownFamilyPeersAsync()
+                        }
+                    }
                     publishCurrentPeers()
                 } catch (_: Throwable) {
                     // Timeout tick: prune stale peers
@@ -673,6 +720,21 @@ class LanSyncEngine @Inject constructor(
         val all = peersMap.values.sortedByDescending { it.lastSeenAt }
         val trusted = if (familyId.isNotBlank()) all.filter { it.familyId == familyId } else emptyList()
         val nearby = if (familyId.isNotBlank()) all.filter { it.familyId != familyId } else all
+        val onlineIds = trusted.map { it.deviceId }.toSet()
+        // Merge currently online trusted peers with persisted known family peers (online first, then offline)
+        if (familyId.isNotBlank()) {
+            trusted.forEach { knownFamilyPeersMap[it.deviceId] = it }
+        }
+        val knownAll = if (familyId.isNotBlank()) {
+            knownFamilyPeersMap.values
+                .filter { it.familyId == familyId && it.deviceId != deviceId }
+                .sortedWith(
+                    compareByDescending<SyncPeer> { it.deviceId in onlineIds }
+                        .thenByDescending { it.lastSeenAt }
+                )
+        } else {
+            emptyList()
+        }
         _uiState.value = _uiState.value.copy(
             enabled = enabled,
             deviceId = deviceId,
@@ -683,6 +745,7 @@ class LanSyncEngine @Inject constructor(
             localIp = localIp,
             serverPort = serverPort,
             trustedPeers = trusted,
+            knownFamilyPeers = knownAll,
             nearbyPeers = nearby
         )
     }

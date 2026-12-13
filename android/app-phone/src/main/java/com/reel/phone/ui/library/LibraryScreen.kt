@@ -1,5 +1,12 @@
 package com.reel.phone.ui.library
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -15,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -29,6 +37,7 @@ import com.reel.core.designsystem.component.SourceChip
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.model.MediaItem
 import com.reel.phone.BuildConfig
+import com.reel.phone.ui.motion.LamplitMotion
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -120,15 +129,28 @@ fun LibraryScreen(
                     )
                 }
             }
-            if (state.refreshing) {
-                CircularProgressIndicator(
-                    color = ReelColors.Lamp,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(18.dp).padding(end = 6.dp)
-                )
-            } else if (state.hasSource) {
+            if (state.hasSource) {
+                val refreshSpin = if (state.refreshing) {
+                    val infinite = rememberInfiniteTransition(label = "lib_refresh_spin")
+                    infinite.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 850, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart
+                        ),
+                        label = "lib_refresh_angle"
+                    ).value
+                } else {
+                    0f
+                }
                 IconButton(onClick = { viewModel.refresh() }) {
-                    Icon(Icons.Default.Refresh, contentDescription = "刷新片库", tint = ReelColors.Paper)
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = "刷新片库",
+                        tint = if (state.refreshing) ReelColors.Lamp else ReelColors.Paper,
+                        modifier = Modifier.graphicsLayer { rotationZ = refreshSpin }
+                    )
                 }
             }
             if (state.hasSource) {
@@ -167,24 +189,33 @@ fun LibraryScreen(
                 subtitle = if (state.refreshing) "请稍候，正在从已启用的影视源拉取片单" else "可切换其他分类或点击右上角刷新重试"
             )
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 104.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(state.items, key = { "lib:${state.activeCategory}:${it.id}" }) { f ->
-                    PosterCard(
-                        title = f.title,
-                        subtitle = listOfNotNull(f.year?.toString(), f.rawCategory.takeIf(String::isNotBlank)).joinToString(" · "),
-                        posterUrl = f.posterUrl,
-                        badge = f.remarks.takeIf(String::isNotBlank),
-                        cloudBadge = false,
-                        referer = f.posterReferer,
-                        width = 112.dp,
-                        onClick = { onOpenFilm(f.id) }
-                    )
+            Crossfade(
+                targetState = state.activeCategory,
+                animationSpec = tween(200, easing = LamplitMotion.CinemaEasing),
+                modifier = Modifier.fillMaxSize(),
+                label = "library_category_crossfade"
+            ) { category ->
+                val displayItems = if (category == state.activeCategory) state.items else emptyList()
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 104.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(displayItems, key = { "lib:$category:${it.id}" }) { f ->
+                        PosterCard(
+                            title = f.title,
+                            subtitle = listOfNotNull(f.year?.toString(), f.rawCategory.takeIf(String::isNotBlank)).joinToString(" · "),
+                            posterUrl = f.posterUrl,
+                            badge = f.remarks.takeIf(String::isNotBlank),
+                            cloudBadge = false,
+                            referer = f.posterReferer,
+                            width = 112.dp,
+                            onClick = { onOpenFilm(f.id) },
+                            modifier = Modifier.animateItem()
+                        )
+                    }
                 }
             }
         }

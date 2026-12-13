@@ -4,6 +4,14 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,6 +19,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,7 +34,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,6 +51,8 @@ import com.reel.core.model.Episode
 import com.reel.core.model.MediaKind
 import com.reel.core.model.PlayRoute
 import com.reel.core.model.RouteType
+import com.reel.phone.ui.motion.LamplitMotion
+import com.reel.phone.ui.motion.lamplitPressable
 
 @Composable
 fun DetailScreen(
@@ -76,9 +90,23 @@ fun DetailScreen(
         val isSeriesLike = film.isShortDrama || film.kind != MediaKind.MOVIE
         val ready = state.routeState as? RouteState.Ready
         val directIndices = ready?.routes?.indices?.filter { ready.routes[it].routeType == RouteType.DIRECT }.orEmpty()
+        val listState = rememberLazyListState()
+        val haptic = LocalHapticFeedback.current
+        val bookmarkScale = remember { Animatable(1f) }
+        LaunchedEffect(state.isInWatchlist) {
+            bookmarkScale.snapTo(0.84f)
+            bookmarkScale.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 520f))
+        }
+        val topBarAlpha by remember {
+            derivedStateOf {
+                if (listState.firstVisibleItemIndex > 0) 1f
+                else ((listState.firstVisibleItemScrollOffset - 220f) / 180f).coerceIn(0f, 1f)
+            }
+        }
 
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxHeight()
                 .fillMaxWidth()
@@ -86,26 +114,34 @@ fun DetailScreen(
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 48.dp)
         ) {
-            // Backdrop + Back button
+            // Parallax Backdrop
             item {
+                val parallaxY by remember {
+                    derivedStateOf {
+                        if (listState.firstVisibleItemIndex == 0) {
+                            listState.firstVisibleItemScrollOffset * 0.42f
+                        } else {
+                            200f
+                        }
+                    }
+                }
                 Box(Modifier.fillMaxWidth().height(280.dp).background(ReelColors.Ink2)) {
                     AsyncImage(
                         model = film.backdropUrl ?: film.posterUrl,
                         contentDescription = film.title,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationY = parallaxY
+                                alpha = (1f - parallaxY / 360f).coerceIn(0.35f, 1f)
+                            }
                     )
                     Box(
                         Modifier.fillMaxSize().background(
                             Brush.verticalGradient(listOf(Color(0x6616130F), Color.Transparent, ReelColors.Ink))
                         )
                     )
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.statusBarsPadding().padding(8.dp).background(Color(0x7316130F), CircleShape)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = ReelColors.Paper)
-                    }
                 }
             }
 
@@ -140,7 +176,15 @@ fun DetailScreen(
             // Play CTA + Routes directly below Play CTA + Quick actions (Seen / Follow)
             item {
                 Column(Modifier.padding(horizontal = 20.dp).offset(y = (-34).dp)) {
-                    when (val rs = state.routeState) {
+                    AnimatedContent(
+                        targetState = state.routeState,
+                        transitionSpec = {
+                            fadeIn(tween(220, easing = LamplitMotion.CinemaEasing)) togetherWith
+                                fadeOut(tween(140, easing = LamplitMotion.ExitEasing))
+                        },
+                        label = "detail_route_cta_state"
+                    ) { rs ->
+                        when (rs) {
                         RouteState.Loading -> {
                             Button(
                                 onClick = {},
@@ -191,33 +235,41 @@ fun DetailScreen(
                                 activeRoute.episodes.firstOrNull()
                             }
                             val resumePos = if (hist != null && hist.positionMs > 0L) hist.positionMs else 0L
-                            Button(
-                                onClick = {
-                                    if (resumeEp != null) {
-                                        onPlay(activeRoute, resumeEp, film.title, resumePos)
-                                    }
-                                },
-                                shape = RoundedCornerShape(24.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ReelColors.Lamp,
-                                    contentColor = ReelColors.LampInk
-                                ),
-                                modifier = Modifier.fillMaxWidth().height(48.dp)
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("播放", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            }
-                            if (hist != null && hist.positionMs > 0L) {
-                                val epText = hist.episodeName.takeIf(String::isNotBlank)?.let { "$it · " }.orEmpty()
-                                val remText = hist.remainingText().ifBlank { "将从上次位置续播" }
-                                Text(
-                                    text = "续播：$epText$remText",
-                                    fontSize = 11.5.sp,
+                            Column {
+                                Surface(
                                     color = ReelColors.Lamp,
-                                    modifier = Modifier.padding(top = 6.dp)
-                                )
+                                    shape = RoundedCornerShape(24.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .lamplitPressable(scaleDown = 0.97f, hapticOnClick = true) {
+                                            if (resumeEp != null) {
+                                                onPlay(activeRoute, resumeEp, film.title, resumePos)
+                                            }
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = ReelColors.LampInk)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("播放", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = ReelColors.LampInk)
+                                    }
+                                }
+                                if (hist != null && hist.positionMs > 0L) {
+                                    val epText = hist.episodeName.takeIf(String::isNotBlank)?.let { "$it · " }.orEmpty()
+                                    val remText = hist.remainingText().ifBlank { "将从上次位置续播" }
+                                    Text(
+                                        text = "续播：$epText$remText",
+                                        fontSize = 11.5.sp,
+                                        color = ReelColors.Lamp,
+                                        modifier = Modifier.padding(top = 6.dp)
+                                    )
+                                }
                             }
+                        }
                         }
                     }
 
@@ -257,6 +309,7 @@ fun DetailScreen(
                     Spacer(Modifier.height(14.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         TextButton(onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (!state.isInWatchlist && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
@@ -265,7 +318,11 @@ fun DetailScreen(
                             Icon(
                                 if (state.isInWatchlist) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
                                 contentDescription = null,
-                                tint = if (state.isInWatchlist) ReelColors.Lamp else ReelColors.Dim
+                                tint = if (state.isInWatchlist) ReelColors.Lamp else ReelColors.Dim,
+                                modifier = Modifier.graphicsLayer {
+                                    scaleX = bookmarkScale.value
+                                    scaleY = bookmarkScale.value
+                                }
                             )
                             Spacer(Modifier.width(6.dp))
                             val followLabel = when {
@@ -302,12 +359,12 @@ fun DetailScreen(
                             items(activeRoute.episodes, key = { it.index }) { ep ->
                                 val isResumeEp = state.watchHistory?.episodeIndex == ep.index
                                 Surface(
-                                    onClick = {
+                                    color = if (isResumeEp) ReelColors.Lamp.copy(alpha = 0.16f) else ReelColors.Ink2,
+                                    shape = RoundedCornerShape(4.dp),
+                                    modifier = Modifier.lamplitPressable(scaleDown = 0.93f) {
                                         val pos = if (isResumeEp) state.watchHistory?.positionMs ?: 0L else 0L
                                         onPlay(activeRoute, ep, film.title, pos)
-                                    },
-                                    color = if (isResumeEp) ReelColors.Lamp.copy(alpha = 0.16f) else ReelColors.Ink2,
-                                    shape = RoundedCornerShape(4.dp)
+                                    }
                                 ) {
                                     Text(
                                         text = ep.name,
@@ -356,7 +413,11 @@ fun DetailScreen(
                     Spacer(Modifier.height(20.dp))
                     SectionHeader("简介", film.genres.joinToString(" / "))
                     Spacer(Modifier.height(10.dp))
-                    Column(Modifier.padding(horizontal = 20.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .padding(horizontal = 20.dp)
+                            .animateContentSize(animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f))
+                    ) {
                         Text(
                             text = film.synopsis,
                             fontSize = 14.5.sp,
@@ -374,6 +435,40 @@ fun DetailScreen(
                     }
                 }
             }
+        }
+
+        // Pinned translucent top bar that fades in smoothly as user scrolls past the backdrop
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .widthIn(max = 860.dp)
+                .background(ReelColors.Ink.copy(alpha = topBarAlpha * 0.92f))
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.background(
+                    Color(0x7316130F).copy(alpha = (1f - topBarAlpha) * 0.45f),
+                    CircleShape
+                )
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = ReelColors.Paper)
+            }
+            Text(
+                text = film.title,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp,
+                color = ReelColors.Paper,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .padding(start = 6.dp, end = 16.dp)
+                    .graphicsLayer { alpha = topBarAlpha }
+            )
         }
         }
     }

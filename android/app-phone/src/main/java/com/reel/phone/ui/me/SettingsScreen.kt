@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Tv
@@ -37,6 +38,7 @@ import com.reel.core.data.MediaRepository
 import com.reel.core.database.prefs.ReelPreferences
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.phone.BuildConfig
+import com.reel.phone.ui.motion.lamplitPressable
 import com.reel.phone.update.AppUpdateChecker
 import com.reel.phone.update.AppUpdateInfo
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -52,6 +54,7 @@ data class SettingsUiState(
     val activeConfigName: String = "未导入",
     val tmdbConfigured: Boolean = false,
     val enabledHomeSectionCount: Int = 9,
+    val vodPrefetchEnabled: Boolean = true,
     val cacheSizeText: String = "0 MB",
     val checkingUpdate: Boolean = false,
     val downloadProgress: Int? = null,
@@ -76,11 +79,13 @@ class SettingsViewModel @Inject constructor(
 
     val state: StateFlow<SettingsUiState> = combine(
         repository.observeSourceConfigs(),
-        combine(prefs.tmdbApiKey, repository.observeHomeSectionPrefs()) { key, homePrefs -> key to homePrefs },
+        combine(prefs.tmdbApiKey, repository.observeHomeSectionPrefs(), prefs.vodPrefetchEnabled) { key, homePrefs, prefetch ->
+            Triple(key, homePrefs, prefetch)
+        },
         _cacheSizeText,
         combine(_checkingUpdate, _availableUpdate, _downloadProgress) { checking, upd, prog -> Triple(checking, upd, prog) },
         combine(_updateStatusText, _message) { u, m -> u to m }
-    ) { cfgs, (tmdbKey, homePrefs), cacheText, (checking, upd, prog), (updateText, msg) ->
+    ) { cfgs, (tmdbKey, homePrefs, prefetch), cacheText, (checking, upd, prog), (updateText, msg) ->
         val enabled = cfgs.filter { it.isActive }
         val activeSummary = when {
             enabled.isEmpty() -> "未导入"
@@ -91,6 +96,7 @@ class SettingsViewModel @Inject constructor(
             activeConfigName = activeSummary,
             tmdbConfigured = tmdbKey.isNotBlank(),
             enabledHomeSectionCount = homePrefs.count { it.enabled },
+            vodPrefetchEnabled = prefetch,
             cacheSizeText = cacheText,
             checkingUpdate = checking,
             downloadProgress = prog,
@@ -178,6 +184,14 @@ class SettingsViewModel @Inject constructor(
         if (_downloadProgress.value != null) return
         _updateStatusText.value = null
         _availableUpdate.value = null
+    }
+
+    fun toggleVodPrefetch() {
+        viewModelScope.launch {
+            val next = !state.value.vodPrefetchEnabled
+            prefs.setVodPrefetchEnabled(next)
+            _message.value = if (next) "已开启晚高峰多线程分片预取（遇限流自动降级）" else "已关闭多线程分片预取"
+        }
     }
 
     fun consumeMessage() {
@@ -292,6 +306,15 @@ fun SettingsScreen(
                         title = "首页板块设置",
                         detail = "已开启 ${state.enabledHomeSectionCount} 个",
                         onClick = onOpenHomeSections
+                    )
+                }
+                item {
+                    SettingsSwitchCard(
+                        icon = Icons.Default.Speed,
+                        title = "多线程分片预取",
+                        subtitle = "晚高峰并发预拉视频分片，遇限流自动降级",
+                        checked = state.vodPrefetchEnabled,
+                        onToggle = { viewModel.toggleVodPrefetch() }
                     )
                 }
                 item {
@@ -449,11 +472,12 @@ private fun SettingsRowCard(
     onClick: () -> Unit
 ) {
     Surface(
-        onClick = onClick,
         color = ReelColors.Ink2,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, ReelColors.Line),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .lamplitPressable(scaleDown = 0.98f, onClick = onClick)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 15.dp),
@@ -471,6 +495,45 @@ private fun SettingsRowCard(
                 modifier = Modifier.widthIn(max = 140.dp)
             )
             Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ReelColors.Faint, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    Surface(
+        onClick = onToggle,
+        color = ReelColors.Ink2,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, ReelColors.Line),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = ReelColors.Lamp, modifier = Modifier.size(20.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper, maxLines = 1)
+                Text(subtitle, fontSize = 12.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = { onToggle() },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = ReelColors.Ink,
+                    checkedTrackColor = ReelColors.Lamp,
+                    uncheckedThumbColor = ReelColors.Dim,
+                    uncheckedTrackColor = ReelColors.Ink3
+                )
+            )
         }
     }
 }

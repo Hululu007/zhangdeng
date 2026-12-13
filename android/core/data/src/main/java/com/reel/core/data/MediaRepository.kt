@@ -237,7 +237,7 @@ class MediaRepository @Inject constructor(
         globalTrendingFlow.value = emptyList<MediaItem>() to "TMDB"
     }
 
-    fun observeAllShortDramas(limit: Int = 200): Flow<List<MediaItem>> =
+    fun observeAllShortDramas(limit: Int = 2000): Flow<List<MediaItem>> =
         combine(
             sourceConfigDao.observeAll(),
             aggregatedHomeDao.observeShortDramas(limit)
@@ -257,7 +257,10 @@ class MediaRepository @Inject constructor(
      * Refreshes short dramas from CMS short-drama categories (e.g. 量子/非凡 短剧)
      * and non-HongGuo, non-Bilibili dedicated short-drama Type 3 sites.
      */
-    suspend fun refreshShortDramasFromSources(): Int {
+    suspend fun refreshShortDramasFromSources(
+        pagesPerSite: Int = 5,
+        maxItemsPerSite: Int = 150
+    ): Int {
         val cfg = getActiveConfig() ?: return 0
         val usable = cfg.supportedSites().filterNot { site ->
             isCloudOrMetaSite(site) ||
@@ -272,11 +275,11 @@ class MediaRepository @Inject constructor(
         if (cmsSites.isNotEmpty()) {
             val cmsSummary = homeAggregator.aggregateFromSites(
                 sites = cmsSites,
-                perSiteTimeoutMs = 8_000L,
-                pagesPerSite = 3,
-                overallTimeoutMs = 10_000L,
-                maxItemsPerSite = 60,
-                maxCategoriesPerSite = 3,
+                perSiteTimeoutMs = 10_000L,
+                pagesPerSite = pagesPerSite,
+                overallTimeoutMs = 16_000L,
+                maxItemsPerSite = maxItemsPerSite,
+                maxCategoriesPerSite = 5,
                 categoryNameFilter = { catName ->
                     val lower = catName.lowercase()
                     lower.contains("短剧") || lower.contains("微短剧") || lower.contains("爽剧") || lower.contains("漫剧")
@@ -287,11 +290,11 @@ class MediaRepository @Inject constructor(
         if (shortType3Sites.isNotEmpty()) {
             val t3Summary = homeAggregator.aggregateFromSites(
                 sites = shortType3Sites,
-                perSiteTimeoutMs = 8_000L,
-                pagesPerSite = 3,
-                overallTimeoutMs = 12_000L,
-                maxItemsPerSite = 60,
-                maxCategoriesPerSite = 4
+                perSiteTimeoutMs = 10_000L,
+                pagesPerSite = pagesPerSite,
+                overallTimeoutMs = 18_000L,
+                maxItemsPerSite = maxItemsPerSite,
+                maxCategoriesPerSite = 6
             )
             totalMerged = t3Summary.mergedFilmCount
         }

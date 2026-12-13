@@ -50,6 +50,8 @@ class ReelPreferences @Inject constructor(
         val SYNC_TOMBSTONES_HISTORY = stringPreferencesKey("lan_sync_tombstones_history")
         val SYNC_TOMBSTONES_WATCHLIST = stringPreferencesKey("lan_sync_tombstones_watchlist")
         val SYNC_TOMBSTONES_SOURCES = stringPreferencesKey("lan_sync_tombstones_sources")
+        val SYNC_KNOWN_FAMILY_PEERS = stringPreferencesKey("lan_sync_known_family_peers")
+        val VOD_PREFETCH_ENABLED = booleanPreferencesKey("vod_hls_prefetch_enabled")
     }
 
     val activeSiteKey: Flow<String?> = context.reelDataStore.data.map { it[Keys.ACTIVE_SITE_KEY] }
@@ -367,6 +369,23 @@ class ReelPreferences @Inject constructor(
 
     suspend fun setVoiceEnhanceEnabled(enabled: Boolean) {
         context.reelDataStore.edit { it[Keys.TV_VOICE_ENHANCE_ENABLED] = enabled }
+    }
+
+    val vodPrefetchEnabled: Flow<Boolean> = context.reelDataStore.data.map {
+        it[Keys.VOD_PREFETCH_ENABLED] ?: true
+    }
+
+    suspend fun setVodPrefetchEnabled(enabled: Boolean) {
+        context.reelDataStore.edit { it[Keys.VOD_PREFETCH_ENABLED] = enabled }
+    }
+
+    suspend fun getLanSyncKnownPeersJson(): String = context.reelDataStore.data.first()[Keys.SYNC_KNOWN_FAMILY_PEERS].orEmpty()
+
+    suspend fun saveLanSyncKnownPeersJson(raw: String) {
+        context.reelDataStore.edit { prefs ->
+            if (raw.isBlank()) prefs.remove(Keys.SYNC_KNOWN_FAMILY_PEERS)
+            else prefs[Keys.SYNC_KNOWN_FAMILY_PEERS] = raw
+        }
     }
 
     val lastLiveChannelUrl: Flow<String?> = context.reelDataStore.data.map {

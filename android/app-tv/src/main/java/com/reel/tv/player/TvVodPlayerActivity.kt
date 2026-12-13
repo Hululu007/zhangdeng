@@ -64,6 +64,8 @@ import com.reel.core.player.AudioTrackInfo
 import com.reel.core.player.MediaRequest
 import com.reel.core.player.PlayerAudioOptions
 import com.reel.core.player.ReelPlayerController
+import com.reel.core.player.RouteCooldownRegistry
+import com.reel.core.player.VodPlaybackOptions
 import com.reel.tv.ui.components.TvActionButton
 import com.reel.tv.ui.components.TvOverscanPadding
 import dagger.hilt.android.AndroidEntryPoint
@@ -174,6 +176,7 @@ private fun TvVodPlayerContent(
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var passthroughEnabled by remember { mutableStateOf(true) }
     var voiceEnhanceEnabled by remember { mutableStateOf(false) }
+    var vodPrefetchEnabled by remember { mutableStateOf(true) }
     var audioBadge by remember { mutableStateOf("") }
     var videoSpecBadge by remember { mutableStateOf("") }
     var audioTracks by remember { mutableStateOf<List<AudioTrackInfo>>(emptyList()) }
@@ -249,6 +252,61 @@ private fun TvVodPlayerContent(
                     voiceEnhanceEnabled = voiceEnhanceEnabled
                 )
             )
+            controller.configureVodOptions(VodPlaybackOptions(prefetchEnabled = vodPrefetchEnabled))
+
+            fun triggerAutoSwitch(rIdxCur: Int, eIdxCur: Int, isRebuffer: Boolean, errDetail: String?) {
+                timeoutJob?.cancel()
+                if (isRebuffer) {
+                    RouteCooldownRegistry.markCongested(r.siteKey)
+                }
+                val nextRoute = failoverState.nextUntriedAfter(rIdxCur) { idx ->
+                    val candidate = routes.getOrNull(idx)
+                    candidate != null &&
+                        candidate.routeType != com.reel.core.model.RouteType.CLOUD_DRIVE &&
+                        !RouteCooldownRegistry.isCooledDown(candidate.siteKey)
+                }
+                if (nextRoute != null) {
+                    val nextEpIdx = eIdxCur.coerceIn(0, (routes[nextRoute].episodes.size - 1).coerceAtLeast(0))
+                    toastMsg = if (isRebuffer) {
+                        "${r.siteName} 卡顿严重，已自动切至 ${routes[nextRoute].siteName}"
+                    } else {
+                        "${r.siteName} 播放失败，已自动切至 ${routes[nextRoute].siteName}"
+                    }
+                    startPlayback(nextRoute, nextEpIdx, positionMs)
+                } else if (!crossSourceSearched && media != null) {
+                    crossSourceSearched = true
+                    toastMsg = if (isRebuffer) {
+                        "当前线路卡顿严重，正在自动搜索更流畅的影视源..."
+                    } else {
+                        "当前源线路不可用，正在自动搜索其他可用影视源..."
+                    }
+                    scope.launch {
+                        val expanded = runCatching { repo.searchMoreRoutesForMedia(media!!, routes) }.getOrDefault(routes)
+                        val existingKeys = routes.map { "${it.siteKey}|${it.flag}|${it.vodId}" }.toSet()
+                        val added = expanded.filter { nr ->
+                            "${nr.siteKey}|${nr.flag}|${nr.vodId}" !in existingKeys &&
+                                nr.routeType != com.reel.core.model.RouteType.CLOUD_DRIVE &&
+                                nr.episodes.isNotEmpty()
+                        }.sortedBy { RouteCooldownRegistry.isCooledDown(it.siteKey) }
+                        if (added.isNotEmpty()) {
+                            val newStartIdx = routes.size
+                            routes = routes + added
+                            failoverState = VodRouteFailoverState(routes.size)
+                            val nextEpIdx = eIdxCur.coerceIn(0, (added.first().episodes.size - 1).coerceAtLeast(0))
+                            toastMsg = "已自动切换至新源：${added.first().siteName}"
+                            startPlayback(newStartIdx, nextEpIdx, positionMs)
+                        } else if (!isRebuffer) {
+                            toastMsg = "播放失败（${errDetail.orEmpty()}），按「下键」手动切换线路"
+                            panel = VodOverlayPanel.BOTTOM_EPISODES
+                        } else {
+                            toastMsg = ""
+                        }
+                    }
+                } else if (!isRebuffer) {
+                    toastMsg = "播放失败（${errDetail.orEmpty()}），按「下键」手动切换线路"
+                    panel = VodOverlayPanel.BOTTOM_EPISODES
+                }
+            }
 
             val startPos = if (resumeMs > 0L) resumeMs else (introSkipSec * 1000L)
             val exo = controller.play(
@@ -266,38 +324,11 @@ private fun TvVodPlayerContent(
                     lastInteractionMs = System.currentTimeMillis()
                 },
                 onError = { err ->
-                    timeoutJob?.cancel()
-                    val nextRoute = failoverState.nextUntriedAfter(rIdx)
-                    if (nextRoute != null) {
-                        val nextEpIdx = eIdx.coerceIn(0, (routes[nextRoute].episodes.size - 1).coerceAtLeast(0))
-                        toastMsg = "${r.siteName} 播放失败，已自动切至 ${routes[nextRoute].siteName}"
-                        startPlayback(nextRoute, nextEpIdx, positionMs)
-                    } else if (!crossSourceSearched && media != null) {
-                        crossSourceSearched = true
-                        toastMsg = "当前源线路不可用，正在自动搜索其他可用影视源..."
-                        scope.launch {
-                            val expanded = runCatching { repo.searchMoreRoutesForMedia(media!!, routes) }.getOrDefault(routes)
-                            val existingKeys = routes.map { "${it.siteKey}|${it.flag}|${it.vodId}" }.toSet()
-                            val added = expanded.filter { nr ->
-                                "${nr.siteKey}|${nr.flag}|${nr.vodId}" !in existingKeys &&
-                                    nr.routeType != com.reel.core.model.RouteType.CLOUD_DRIVE &&
-                                    nr.episodes.isNotEmpty()
-                            }
-                            if (added.isNotEmpty()) {
-                                val newStartIdx = routes.size
-                                routes = routes + added
-                                failoverState = VodRouteFailoverState(routes.size)
-                                val nextEpIdx = eIdx.coerceIn(0, (added.first().episodes.size - 1).coerceAtLeast(0))
-                                toastMsg = "已自动切换至新源：${added.first().siteName}"
-                                startPlayback(newStartIdx, nextEpIdx, positionMs)
-                            } else {
-                                toastMsg = "播放失败（${ReelPlayerController.formatPlaybackError(err)}），按「下键」手动切换线路"
-                                panel = VodOverlayPanel.BOTTOM_EPISODES
-                            }
-                        }
-                    } else {
-                        toastMsg = "播放失败（${ReelPlayerController.formatPlaybackError(err)}），按「下键」手动切换线路"
-                        panel = VodOverlayPanel.BOTTOM_EPISODES
+                    triggerAutoSwitch(rIdx, eIdx, isRebuffer = false, errDetail = ReelPlayerController.formatPlaybackError(err))
+                },
+                onSevereRebuffer = {
+                    if (!isPaused) {
+                        triggerAutoSwitch(rIdx, eIdx, isRebuffer = true, errDetail = null)
                     }
                 }
             )
@@ -357,6 +388,7 @@ private fun TvVodPlayerContent(
     LaunchedEffect(mediaId) {
         passthroughEnabled = prefs.audioPassthroughEnabled.first()
         voiceEnhanceEnabled = prefs.voiceEnhanceEnabled.first()
+        vodPrefetchEnabled = prefs.vodPrefetchEnabled.first()
         val item = repo.getMediaById(mediaId) ?: return@LaunchedEffect
         media = item
         val resolvedRoutes = item.routes.ifEmpty { repo.resolveRoutesForMedia(item) }

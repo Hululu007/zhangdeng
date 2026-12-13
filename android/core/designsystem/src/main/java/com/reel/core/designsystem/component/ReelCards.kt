@@ -1,14 +1,21 @@
 package com.reel.core.designsystem.component
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -113,7 +120,7 @@ private fun rememberPosterRequest(
         ImageRequest.Builder(context)
             .data(upgradedUrl)
             .size(targetWidth, targetHeight)
-            .crossfade(false)
+            .crossfade(180)
             .httpHeaders(headers)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
@@ -275,10 +282,25 @@ fun PosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.955f else 1f,
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = 540f),
+        label = "poster_press_scale"
+    )
     Column(
         modifier = modifier
             .width(width)
-            .clickable(onClick = onClick)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
     ) {
         PosterImage(
             url = posterUrl,
@@ -317,12 +339,40 @@ fun SourceChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 560f),
+        label = "chip_press_scale"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) ReelColors.Lamp.copy(alpha = 0.12f) else Color.Transparent,
+        animationSpec = tween(180),
+        label = "chip_bg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) ReelColors.Lamp else ReelColors.Line,
+        animationSpec = tween(180),
+        label = "chip_border"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) ReelColors.Lamp else ReelColors.Dim,
+        animationSpec = tween(180),
+        label = "chip_text"
+    )
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(17.dp),
-        color = if (selected) ReelColors.Lamp.copy(alpha = 0.09f) else Color.Transparent,
-        border = BorderStroke(1.dp, if (selected) ReelColors.Lamp else ReelColors.Line),
-        modifier = modifier.height(34.dp)
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .height(34.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp),
@@ -332,7 +382,7 @@ fun SourceChip(
             Text(
                 text = label,
                 fontSize = 13.sp,
-                color = if (selected) ReelColors.Lamp else ReelColors.Dim
+                color = textColor
             )
             if (!detail.isNullOrBlank()) {
                 Text(

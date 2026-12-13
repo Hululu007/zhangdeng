@@ -9,6 +9,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -23,6 +24,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -427,17 +429,31 @@ fun FamilySyncScreen(
                     }
                 }
 
-                // 2. Online peers
+                // 2. Group devices (current device pinned at top, followed by online & offline members)
+                val onlineIds = state.trustedPeers.map { it.deviceId }.toSet()
+                val selfPeer = if (state.familyId.isNotBlank() && state.deviceId.isNotBlank()) {
+                    SyncPeer(
+                        deviceId = state.deviceId,
+                        deviceName = state.deviceName.ifBlank { "当前设备" },
+                        deviceType = state.deviceType,
+                        familyId = state.familyId,
+                        host = state.localIp.ifBlank { "未连 Wi-Fi" },
+                        port = state.serverPort
+                    )
+                } else null
+                val remoteGroupPeers = state.knownFamilyPeers.ifEmpty { state.trustedPeers }
+                val totalGroupCount = (if (selfPeer != null) 1 else 0) + remoteGroupPeers.size
+
                 item {
                     Text(
-                        text = "同组在线设备（${state.trustedPeers.size}）",
+                        text = "组内设备（$totalGroupCount）",
                         color = ReelColors.Dim,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
-                if (state.trustedPeers.isEmpty()) {
+                if (selfPeer == null && remoteGroupPeers.isEmpty()) {
                     item {
                         Surface(
                             color = ReelColors.Ink2,
@@ -445,7 +461,7 @@ fun FamilySyncScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "暂未发现同组在线设备。请确认手机、Pad 或掌灯 TV 已打开且连接同一 Wi-Fi。",
+                                text = "尚未加入家庭同步组。创建家庭组或扫码加入后，组内全部设备（含当前设备）将显示在此处。",
                                 color = ReelColors.Dim,
                                 fontSize = 12.5.sp,
                                 lineHeight = 18.sp,
@@ -454,8 +470,23 @@ fun FamilySyncScreen(
                         }
                     }
                 } else {
-                    items(state.trustedPeers, key = { it.deviceId }) { peer ->
-                        PeerRowCard(peer = peer, trusted = true)
+                    if (selfPeer != null) {
+                        item(key = "self_${selfPeer.deviceId}") {
+                            PeerRowCard(
+                                peer = selfPeer,
+                                trusted = true,
+                                isSelf = true,
+                                isOnline = true
+                            )
+                        }
+                    }
+                    items(remoteGroupPeers, key = { it.deviceId }) { peer ->
+                        PeerRowCard(
+                            peer = peer,
+                            trusted = true,
+                            isSelf = false,
+                            isOnline = peer.deviceId in onlineIds
+                        )
                     }
                 }
 
@@ -470,7 +501,7 @@ fun FamilySyncScreen(
                         )
                     }
                     items(state.nearbyPeers, key = { "near_${it.deviceId}" }) { peer ->
-                        PeerRowCard(peer = peer, trusted = false)
+                        PeerRowCard(peer = peer, trusted = false, isSelf = false, isOnline = true)
                     }
                 }
 
@@ -627,12 +658,21 @@ fun FamilySyncScreen(
 }
 
 @Composable
-private fun PeerRowCard(peer: SyncPeer, trusted: Boolean) {
+private fun PeerRowCard(
+    peer: SyncPeer,
+    trusted: Boolean,
+    isSelf: Boolean = false,
+    isOnline: Boolean = true
+) {
     val icon = when (peer.deviceType) {
         SyncDeviceType.TV -> Icons.Default.Tv
         SyncDeviceType.TABLET -> Icons.Default.TabletAndroid
         SyncDeviceType.PHONE -> Icons.Default.PhoneAndroid
     }
+    val statusDotColor = if (isOnline) Color(0xFF4CAF50) else ReelColors.Faint
+    val statusTextColor = if (isOnline) Color(0xFF9CC49A) else ReelColors.Dim
+    val addressText = if (peer.port > 0 && peer.host.contains(".")) "${peer.host}:${peer.port}" else peer.host
+
     Surface(
         color = ReelColors.Ink2,
         shape = RoundedCornerShape(12.dp),
@@ -643,16 +683,60 @@ private fun PeerRowCard(peer: SyncPeer, trusted: Boolean) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = if (trusted) ReelColors.Lamp else ReelColors.Dim)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(peer.deviceName, color = ReelColors.Paper, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                Text("${peer.host}:${peer.port}", color = ReelColors.Dim, fontSize = 12.sp)
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (trusted && isOnline) ReelColors.Lamp else ReelColors.Dim
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = peer.deviceName,
+                        color = if (isOnline) ReelColors.Paper else ReelColors.Dim,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor)
+                        )
+                        Text(
+                            text = if (isOnline) "在线" else "离线",
+                            color = statusTextColor,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Text(addressText, color = ReelColors.Dim, fontSize = 12.sp)
             }
             Text(
-                text = if (trusted) "已入组" else "未配对",
-                color = if (trusted) Color(0xFF9CC49A) else ReelColors.Dim,
+                text = when {
+                    isSelf -> "当前设备"
+                    trusted -> "已入组"
+                    else -> "未配对"
+                },
+                color = when {
+                    isSelf -> ReelColors.Lamp
+                    trusted && isOnline -> Color(0xFF9CC49A)
+                    else -> ReelColors.Dim
+                },
                 fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
             )
         }
     }

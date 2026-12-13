@@ -1,5 +1,12 @@
 package com.reel.phone.ui.home
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -8,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +57,8 @@ import com.reel.core.model.HomeSections
 import com.reel.core.model.MediaItem
 import com.reel.core.model.WatchHistory
 import com.reel.phone.BuildConfig
+import com.reel.phone.ui.motion.LamplitMotion
+import com.reel.phone.ui.motion.lamplitPressable
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -267,47 +277,56 @@ fun HomeScreen(
             }
 
             Box(modifier = Modifier.fillMaxWidth()) {
-                if (heroImageRequest != null) {
-                    if (hasWideBackdrop || !isWideScreen) {
-                        AsyncImage(
-                            model = heroImageRequest,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            alignment = if (hasWideBackdrop) Alignment.Center else Alignment.TopCenter,
-                            alpha = if (hasWideBackdrop) 0.56f else 0.52f,
-                            modifier = Modifier.matchParentSize()
-                        )
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colorStops = arrayOf(
-                                            0.0f to Color(0x6616130F),
-                                            0.35f to Color(0x5516130F),
-                                            0.78f to Color(0xCC16130F),
-                                            1.0f to ReelColors.Ink
+                Crossfade(
+                    targetState = Triple(heroImageRequest, hasWideBackdrop, isWideScreen),
+                    animationSpec = tween(LamplitMotion.HERO_CROSSFADE_MS, easing = LamplitMotion.CinemaEasing),
+                    modifier = Modifier.matchParentSize(),
+                    label = "home_hero_backdrop_crossfade"
+                ) { (req, wide, wideScreen) ->
+                    if (req != null) {
+                        if (wide || !wideScreen) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                AsyncImage(
+                                    model = req,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    alignment = if (wide) Alignment.Center else Alignment.TopCenter,
+                                    alpha = if (wide) 0.56f else 0.52f,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colorStops = arrayOf(
+                                                    0.0f to Color(0x6616130F),
+                                                    0.35f to Color(0x5516130F),
+                                                    0.78f to Color(0xCC16130F),
+                                                    1.0f to ReelColors.Ink
+                                                )
+                                            )
+                                        )
+                                )
+                            }
+                        } else {
+                            // Wide Pad / foldable with only a vertical 2:3 poster:
+                            // Use a seamless warm obsidian ambient stage with zero hard vertical seams
+                            // so every Continue Watching card and its title stays crisp and readable.
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colorStops = arrayOf(
+                                                0.0f to Color(0xFF231C14),
+                                                0.55f to Color(0xFF1B1611),
+                                                1.0f to ReelColors.Ink
+                                            )
                                         )
                                     )
-                                )
-                        )
-                    } else {
-                        // Wide Pad / foldable with only a vertical 2:3 poster:
-                        // Use a seamless warm obsidian ambient stage with zero hard vertical seams
-                        // so every Continue Watching card and its title stays crisp and readable.
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colorStops = arrayOf(
-                                            0.0f to Color(0xFF231C14),
-                                            0.55f to Color(0xFF1B1611),
-                                            1.0f to ReelColors.Ink
-                                        )
-                                    )
-                                )
-                        )
+                            )
+                        }
                     }
                 }
 
@@ -328,14 +347,7 @@ fun HomeScreen(
                             color = ReelColors.Paper
                         )
                         Spacer(Modifier.weight(1f))
-                        if (state.refreshing) {
-                            CircularProgressIndicator(
-                                color = ReelColors.Lamp,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(10.dp))
-                        } else if (state.pendingRecheckCount > 0) {
+                        if (!state.refreshing && state.pendingRecheckCount > 0) {
                             Text(
                                 text = "待复检 ${state.pendingRecheckCount} 部",
                                 fontSize = 11.sp,
@@ -345,8 +357,27 @@ fun HomeScreen(
                                     .padding(end = 8.dp)
                             )
                         }
+                        val refreshSpin = if (state.refreshing) {
+                            val infinite = rememberInfiniteTransition(label = "home_refresh_spin")
+                            infinite.animateFloat(
+                                initialValue = 0f,
+                                targetValue = 360f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 850, easing = LinearEasing),
+                                    repeatMode = RepeatMode.Restart
+                                ),
+                                label = "home_refresh_angle"
+                            ).value
+                        } else {
+                            0f
+                        }
                         IconButton(onClick = { viewModel.refreshInBackground(manualRefresh = true) }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "刷新与体检", tint = ReelColors.Paper)
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "刷新与体检",
+                                tint = if (state.refreshing) ReelColors.Lamp else ReelColors.Paper,
+                                modifier = Modifier.graphicsLayer { rotationZ = refreshSpin }
+                            )
                         }
                         IconButton(onClick = onOpenSearch) {
                             Icon(Icons.Default.Search, contentDescription = "搜索", tint = ReelColors.Paper)
@@ -365,8 +396,9 @@ fun HomeScreen(
                             items(state.continueWatching, key = { "cw:${it.mediaId}" }) { h ->
                                 Column(
                                     modifier = Modifier
+                                        .animateItem()
                                         .width(236.dp)
-                                        .clickable { onResumeHistory(h) }
+                                        .lamplitPressable(scaleDown = 0.96f) { onResumeHistory(h) }
                                 ) {
                                     Box {
                                         StillImage(

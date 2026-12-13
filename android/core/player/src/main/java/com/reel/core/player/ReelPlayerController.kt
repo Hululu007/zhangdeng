@@ -2,6 +2,8 @@ package com.reel.core.player
 
 import android.content.Context
 import android.media.audiofx.LoudnessEnhancer
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -31,6 +33,10 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.util.concurrent.TimeUnit
 
+data class VodPlaybackOptions(
+    val prefetchEnabled: Boolean = true
+)
+
 class ReelPlayerController(
     private val context: Context,
     private val okHttpClient: OkHttpClient
@@ -38,6 +44,11 @@ class ReelPlayerController(
     private var _exoPlayer: ExoPlayer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var activeAudioOptions: PlayerAudioOptions? = null
+    private var activeVodOptions: VodPlaybackOptions = VodPlaybackOptions()
+    private var activePrefetcher: HlsSegmentPrefetcher? = null
+    private val rebufferMonitor = RebufferFailoverMonitor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var rebufferCheckRunnable: Runnable? = null
     private var isWarmLivePlayer: Boolean = false
     private var warmLiveAudioOptions: PlayerAudioOptions? = null
     private var liveListener: Player.Listener? = null
@@ -112,21 +123,56 @@ class ReelPlayerController(
     ): ExoPlayer {
         val uaEntry = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
         val otherHeaders = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
-        val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
+        val upstreamFactory = OkHttpDataSource.Factory(okHttpClient)
             .apply {
                 uaEntry?.value?.takeIf(String::isNotBlank)?.let { setUserAgent(it) }
                 if (otherHeaders.isNotEmpty()) setDefaultRequestProperties(otherHeaders)
             }
+        val profile = hardwareProfile
+        closeActivePrefetcher()
+        val dataSourceFactory = if (activeVodOptions.prefetchEnabled) {
+            val (cacheBytes, concurrency, ahead) = when {
+                audioOptions == null && profile.totalRamMb >= 3000 -> Triple(24 * 1024 * 1024, 3, 4)
+                audioOptions == null -> Triple(12 * 1024 * 1024, 2, 3)
+                profile.tier == TvDeviceTier.HIGH_END_BLURAY -> Triple(20 * 1024 * 1024, 3, 4)
+                profile.tier == TvDeviceTier.STANDARD_TV -> Triple(12 * 1024 * 1024, 3, 3)
+                else -> Triple(6 * 1024 * 1024, 2, 2)
+            }
+            val prefetcher = HlsSegmentPrefetcher(
+                okHttpClient = okHttpClient,
+                headers = headers,
+                maxCacheBytes = cacheBytes,
+                concurrency = concurrency,
+                prefetchAhead = ahead
+            )
+            activePrefetcher = prefetcher
+            HlsPrefetchDataSource.Factory(upstreamFactory, prefetcher)
+        } else {
+            upstreamFactory
+        }
 
-        // Preserve exact existing phone behavior when audioOptions == null
+        // Phone / Pad VOD path (audioOptions == null): RAM-tiered ahead buffer to absorb peak-hour jitter
         if (audioOptions == null) {
+            val isHighRamMobile = profile.totalRamMb >= 3000
+            val phoneLoadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ if (isHighRamMobile) 30_000 else 20_000,
+                    /* maxBufferMs = */ if (isHighRamMobile) 150_000 else 90_000,
+                    /* bufferForPlaybackMs = */ 1_500,
+                    /* bufferForPlaybackAfterRebufferMs = */ 3_000
+                )
+                .setBackBuffer(if (isHighRamMobile) 15_000 else 10_000, /* retainBackBufferFromKeyframe = */ false)
+                .setTargetBufferBytes(if (isHighRamMobile) 64 * 1024 * 1024 else 32 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
             return ExoPlayer.Builder(context)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setLoadControl(phoneLoadControl)
                 .build()
         }
 
         // Adaptive TV VOD buffer scaled by device hardware tier (64MB Blu-ray / 32MB Smart TV / 16MB Operator STB)
-        val profile = hardwareProfile
+        val backBufferMs = if (profile.tier == TvDeviceTier.LOW_RAM_STB) 0 else 10_000
         val cinemaLoadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ profile.vodMinBufferMs,
@@ -134,6 +180,7 @@ class ReelPlayerController(
                 /* bufferForPlaybackMs = */ 1_500,
                 /* bufferForPlaybackAfterRebufferMs = */ 3_000
             )
+            .setBackBuffer(backBufferMs, /* retainBackBufferFromKeyframe = */ false)
             .setTargetBufferBytes(profile.vodTargetBufferBytes)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
@@ -177,6 +224,21 @@ class ReelPlayerController(
 
     fun configureAudioOptions(options: PlayerAudioOptions?) {
         activeAudioOptions = options
+    }
+
+    fun configureVodOptions(options: VodPlaybackOptions) {
+        activeVodOptions = options
+    }
+
+    private fun closeActivePrefetcher() {
+        activePrefetcher?.close()
+        activePrefetcher = null
+    }
+
+    private fun stopRebufferWatcher() {
+        rebufferCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        rebufferCheckRunnable = null
+        rebufferMonitor.reset()
     }
 
     @OptIn(UnstableApi::class)
@@ -250,6 +312,8 @@ class ReelPlayerController(
         onVideoSpecChanged: ((String) -> Unit)? = null,
         onError: ((PlaybackException) -> Unit)? = null
     ): ExoPlayer {
+        stopRebufferWatcher()
+        closeActivePrefetcher()
         val audioOptions = activeAudioOptions
         liveRequestHeaders = request.headers
 
@@ -324,9 +388,11 @@ class ReelPlayerController(
         request: MediaRequest,
         startPositionMs: Long = 0L,
         onReady: ((firstFrameMs: Long) -> Unit)? = null,
-        onError: ((PlaybackException) -> Unit)? = null
+        onError: ((PlaybackException) -> Unit)? = null,
+        onSevereRebuffer: ((reason: String) -> Unit)? = null
     ): ExoPlayer {
         val audioOptions = activeAudioOptions
+        stopRebufferWatcher()
         releaseLoudnessEnhancer()
         liveListener = null
         isWarmLivePlayer = false
@@ -340,17 +406,38 @@ class ReelPlayerController(
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY && !reportedReady) {
-                    reportedReady = true
-                    if (audioOptions?.voiceEnhanceEnabled == true && !isCurrentAudioBitstream()) {
-                        setVoiceEnhance(true)
+                val now = android.os.SystemClock.elapsedRealtime()
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        rebufferMonitor.onPlaybackReady(now)
+                        if (!reportedReady) {
+                            reportedReady = true
+                            if (audioOptions?.voiceEnhanceEnabled == true && !isCurrentAudioBitstream()) {
+                                setVoiceEnhance(true)
+                            }
+                            val elapsed = (now - startMs).coerceAtLeast(1L)
+                            onReady?.invoke(elapsed)
+                        }
                     }
-                    val elapsed = (android.os.SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
-                    onReady?.invoke(elapsed)
+                    Player.STATE_BUFFERING -> {
+                        rebufferMonitor.onBufferingStarted(now, player.playWhenReady)
+                    }
+                    Player.STATE_ENDED, Player.STATE_IDLE -> {
+                        rebufferMonitor.onPausedOrEnded()
+                    }
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) {
+                    rebufferMonitor.onPausedOrEnded()
+                } else if (player.playbackState == Player.STATE_BUFFERING) {
+                    rebufferMonitor.onBufferingStarted(android.os.SystemClock.elapsedRealtime(), true)
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                stopRebufferWatcher()
                 // Auto-retry as HLS once when CDN omits .m3u8 extension from URL
                 val isContainerError = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
                     error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
@@ -369,6 +456,24 @@ class ReelPlayerController(
                 onError?.invoke(error)
             }
         })
+
+        if (onSevereRebuffer != null) {
+            val watcher = object : Runnable {
+                override fun run() {
+                    if (_exoPlayer !== player) return
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val reason = rebufferMonitor.checkTrigger(now, player.playWhenReady)
+                    if (reason != null) {
+                        stopRebufferWatcher()
+                        onSevereRebuffer.invoke(reason)
+                    } else {
+                        mainHandler.postDelayed(this, 1_000L)
+                    }
+                }
+            }
+            rebufferCheckRunnable = watcher
+            mainHandler.postDelayed(watcher, 1_000L)
+        }
 
         val itemBuilder = Media3Item.Builder().setUri(request.cleanUrl)
         if (request.cleanUrl.contains("m3u8", ignoreCase = true)) {
@@ -392,6 +497,7 @@ class ReelPlayerController(
     }
 
     fun seekTo(positionMs: Long) {
+        rebufferMonitor.onUserSeek(android.os.SystemClock.elapsedRealtime())
         _exoPlayer?.seekTo(positionMs.coerceAtLeast(0L))
     }
 
@@ -515,6 +621,8 @@ class ReelPlayerController(
     }
 
     fun release() {
+        stopRebufferWatcher()
+        closeActivePrefetcher()
         releaseLoudnessEnhancer()
         liveListener = null
         isWarmLivePlayer = false

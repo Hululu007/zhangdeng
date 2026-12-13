@@ -1,5 +1,11 @@
 package com.reel.phone.ui.shortdrama
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -9,13 +15,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -37,12 +43,13 @@ import javax.inject.Inject
 class ShortDramaViewModel @Inject constructor(
     private val repository: MediaRepository
 ) : ViewModel() {
-    val allItems: StateFlow<List<MediaItem>> = repository.observeAllShortDramas(200)
+    val allItems: StateFlow<List<MediaItem>> = repository.observeAllShortDramas(2000)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _refreshing = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
     private var autoRefreshed = false
+    private var refreshRound = 0
 
     fun refreshIfNeeded() {
         if (autoRefreshed) return
@@ -54,9 +61,12 @@ class ShortDramaViewModel @Inject constructor(
 
     fun refreshShortDramas() {
         if (_refreshing.value) return
+        refreshRound++
+        val pages = (5 + (refreshRound - 1) * 3).coerceAtMost(14)
+        val maxItems = (150 + (refreshRound - 1) * 90).coerceAtMost(420)
         viewModelScope.launch {
             _refreshing.value = true
-            runCatching { repository.refreshShortDramasFromSources() }
+            runCatching { repository.refreshShortDramasFromSources(pagesPerSite = pages, maxItemsPerSite = maxItems) }
             _refreshing.value = false
         }
     }
@@ -101,16 +111,27 @@ fun ShortDramaScreen(
                     color = ReelColors.Dim,
                     modifier = Modifier.padding(end = 4.dp)
                 )
-                if (refreshing) {
-                    CircularProgressIndicator(
-                        color = ReelColors.Lamp,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(18.dp).padding(end = 4.dp)
-                    )
+                val refreshSpin = if (refreshing) {
+                    val infinite = rememberInfiniteTransition(label = "sd_refresh_spin")
+                    infinite.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 850, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart
+                        ),
+                        label = "sd_refresh_angle"
+                    ).value
                 } else {
-                    IconButton(onClick = { viewModel.refreshShortDramas() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "刷新短剧", tint = ReelColors.Paper)
-                    }
+                    0f
+                }
+                IconButton(onClick = { viewModel.refreshShortDramas() }) {
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = "刷新短剧",
+                        tint = if (refreshing) ReelColors.Lamp else ReelColors.Paper,
+                        modifier = Modifier.graphicsLayer { rotationZ = refreshSpin }
+                    )
                 }
                 IconButton(onClick = onOpenSearch) {
                     Icon(Icons.Default.Search, contentDescription = "搜索短剧", tint = ReelColors.Paper)
@@ -141,7 +162,8 @@ fun ShortDramaScreen(
                         cloudBadge = false,
                         referer = f.posterReferer,
                         width = 112.dp,
-                        onClick = { onOpenFilm(f.id) }
+                        onClick = { onOpenFilm(f.id) },
+                        modifier = Modifier.animateItem()
                     )
                 }
             }
