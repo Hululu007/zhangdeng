@@ -20,7 +20,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -37,6 +40,7 @@ import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.model.AggregatedVod
 import com.reel.core.model.MediaItem
 import com.reel.core.model.MediaKind
+import com.reel.phone.ui.motion.lamplitPressable
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -225,6 +229,18 @@ fun SearchScreen(
 ) {
     LaunchedEffect(scope) { viewModel.setScope(scope) }
     val state by viewModel.state.collectAsState()
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        if (state.query.isBlank() && !state.searched) {
+            delay(180L)
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+    val submitAndHideKeyboard: (String?) -> Unit = { override ->
+        keyboard?.hide()
+        viewModel.submit(override)
+    }
 
     val filterTabs = remember(scope) {
         when (scope) {
@@ -280,15 +296,17 @@ fun SearchScreen(
                     unfocusedTextColor = ReelColors.Paper
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { viewModel.submit() }),
-                modifier = Modifier.weight(1f)
+                keyboardActions = KeyboardActions(onSearch = { submitAndHideKeyboard(null) }),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focusRequester)
             )
             if (state.query.isNotBlank()) {
                 IconButton(onClick = { viewModel.updateQuery("") }) {
                     Icon(Icons.Default.Close, contentDescription = "清除", tint = ReelColors.Dim, modifier = Modifier.size(18.dp))
                 }
             }
-            IconButton(onClick = { viewModel.submit() }) {
+            IconButton(onClick = { submitAndHideKeyboard(null) }) {
                 Icon(Icons.Default.Search, contentDescription = "搜索", tint = ReelColors.Lamp)
             }
         }
@@ -337,8 +355,9 @@ fun SearchScreen(
                         items(state.suggestions, key = { "sug:${it.title}:${it.year}" }) { s ->
                             Row(
                                 modifier = Modifier
+                                    .animateItem()
                                     .fillMaxWidth()
-                                    .clickable { viewModel.submit(s.title) }
+                                    .clickable { submitAndHideKeyboard(s.title) }
                                     .padding(vertical = 12.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -410,11 +429,13 @@ fun SearchScreen(
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(state.history, key = { it }) { kw ->
                                 Surface(
-                                    onClick = { viewModel.submit(kw) },
                                     color = ReelColors.Ink2,
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, ReelColors.Line),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .animateItem()
+                                        .fillMaxWidth()
+                                        .lamplitPressable(scaleDown = 0.98f) { submitAndHideKeyboard(kw) }
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -466,8 +487,9 @@ fun SearchScreen(
                     items(displayedResults, key = { "${it.id}_${it.year}" }) { entry ->
                         Row(
                             modifier = Modifier
+                                .animateItem()
                                 .fillMaxWidth()
-                                .clickable { onOpenFilm(entry.id) }
+                                .lamplitPressable(scaleDown = 0.98f) { onOpenFilm(entry.id) }
                                 .padding(vertical = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {

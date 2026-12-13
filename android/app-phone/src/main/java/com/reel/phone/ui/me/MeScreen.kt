@@ -19,7 +19,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,6 +39,7 @@ import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.model.FollowedShow
 import com.reel.core.model.WatchHistory
 import com.reel.phone.player.PlayerActivity
+import com.reel.phone.ui.motion.lamplitPressable
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -95,6 +98,7 @@ fun MeScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val progressByMediaId = remember(state.history) { state.history.associateBy { it.mediaId } }
     val updateCount = remember(state.followed) { state.followed.count { it.hasUpdate } }
     var confirmClearFollowed by remember { mutableStateOf(false) }
@@ -110,7 +114,8 @@ fun MeScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -195,8 +200,9 @@ fun MeScreen(
                             val prog = progressByMediaId[show.mediaId]
                             Column(
                                 modifier = Modifier
+                                    .animateItem()
                                     .width(108.dp)
-                                    .clickable { onOpenFilm(show.mediaId) }
+                                    .lamplitPressable(scaleDown = 0.955f) { onOpenFilm(show.mediaId) }
                             ) {
                                 Box {
                                     PosterImage(
@@ -209,12 +215,15 @@ fun MeScreen(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
                                             .padding(4.dp)
-                                            .size(20.dp)
+                                            .size(24.dp)
                                             .background(Color(0xB316130F), CircleShape)
-                                            .clickable { viewModel.unfollow(show.mediaId) },
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.unfollow(show.mediaId)
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(Icons.Default.Close, contentDescription = "取消追剧", tint = ReelColors.Paper, modifier = Modifier.size(12.dp))
+                                        Icon(Icons.Default.Close, contentDescription = "取消追剧", tint = ReelColors.Paper, modifier = Modifier.size(13.dp))
                                     }
                                 }
                                 Spacer(Modifier.height(6.dp))
@@ -300,8 +309,9 @@ fun MeScreen(
                         items(state.history, key = { it.mediaId }) { h ->
                             Column(
                                 modifier = Modifier
+                                    .animateItem()
                                     .width(108.dp)
-                                    .clickable { onOpenFilm(h.mediaId) }
+                                    .lamplitPressable(scaleDown = 0.955f) { onOpenFilm(h.mediaId) }
                             ) {
                                 Box {
                                     PosterImage(
@@ -314,12 +324,15 @@ fun MeScreen(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
                                             .padding(4.dp)
-                                            .size(20.dp)
+                                            .size(24.dp)
                                             .background(Color(0xB316130F), CircleShape)
-                                            .clickable { viewModel.removeHistory(h.mediaId) },
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.removeHistory(h.mediaId)
+                                            },
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(Icons.Default.Close, contentDescription = "移除观看历史", tint = ReelColors.Paper, modifier = Modifier.size(12.dp))
+                                        Icon(Icons.Default.Close, contentDescription = "移除观看历史", tint = ReelColors.Paper, modifier = Modifier.size(13.dp))
                                     }
                                 }
                                 Spacer(Modifier.height(6.dp))

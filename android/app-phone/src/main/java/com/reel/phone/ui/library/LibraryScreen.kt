@@ -109,26 +109,19 @@ fun LibraryScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "片库",
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 24.sp,
-                    letterSpacing = 2.sp,
-                    color = ReelColors.Paper
-                )
-                if (state.hasSource) {
-                    Text(
-                        text = "多源聚合 · ${state.items.size} 部（已启用 ${state.enabledSourceCount} 个源）",
-                        fontSize = 11.5.sp,
-                        color = ReelColors.Dim
-                    )
-                }
-            }
+            Text(
+                "片库",
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Black,
+                fontSize = 24.sp,
+                letterSpacing = 2.sp,
+                color = ReelColors.Paper,
+                modifier = Modifier.weight(1f)
+            )
             if (state.hasSource) {
                 val refreshSpin = if (state.refreshing) {
                     val infinite = rememberInfiniteTransition(label = "lib_refresh_spin")
@@ -152,8 +145,6 @@ fun LibraryScreen(
                         modifier = Modifier.graphicsLayer { rotationZ = refreshSpin }
                     )
                 }
-            }
-            if (state.hasSource) {
                 IconButton(onClick = onOpenSearch) {
                     Icon(Icons.Default.Search, contentDescription = "搜索片库", tint = ReelColors.Paper)
                 }
@@ -161,6 +152,12 @@ fun LibraryScreen(
         }
 
         if (state.hasSource) {
+            Text(
+                text = "多源聚合 · ${state.items.size} 部（已启用 ${state.enabledSourceCount} 个源）",
+                fontSize = 11.5.sp,
+                color = ReelColors.Dim,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp)
+            )
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -189,13 +186,23 @@ fun LibraryScreen(
                 subtitle = if (state.refreshing) "请稍候，正在从已启用的影视源拉取片单" else "可切换其他分类或点击右上角刷新重试"
             )
         } else {
+            val cachedByCategory = remember { mutableStateMapOf<String, List<MediaItem>>() }
+            LaunchedEffect(state.activeCategory, state.items) {
+                if (state.items.isNotEmpty()) {
+                    cachedByCategory[state.activeCategory] = state.items
+                }
+            }
             Crossfade(
                 targetState = state.activeCategory,
                 animationSpec = tween(200, easing = LamplitMotion.CinemaEasing),
                 modifier = Modifier.fillMaxSize(),
                 label = "library_category_crossfade"
             ) { category ->
-                val displayItems = if (category == state.activeCategory) state.items else emptyList()
+                val displayItems = if (category == state.activeCategory) {
+                    state.items
+                } else {
+                    cachedByCategory[category].orEmpty()
+                }
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(minSize = 104.dp),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),

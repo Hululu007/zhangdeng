@@ -114,7 +114,7 @@ fun DetailScreen(
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(bottom = 48.dp)
         ) {
-            // Parallax Backdrop
+            // Parallax Backdrop + Overlapping Poster & Title Header (zero dead offset gap)
             item {
                 val parallaxY by remember {
                     derivedStateOf {
@@ -125,49 +125,49 @@ fun DetailScreen(
                         }
                     }
                 }
-                Box(Modifier.fillMaxWidth().height(280.dp).background(ReelColors.Ink2)) {
-                    AsyncImage(
-                        model = film.backdropUrl ?: film.posterUrl,
-                        contentDescription = film.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                translationY = parallaxY
-                                alpha = (1f - parallaxY / 360f).coerceIn(0.35f, 1f)
-                            }
-                    )
-                    Box(
-                        Modifier.fillMaxSize().background(
-                            Brush.verticalGradient(listOf(Color(0x6616130F), Color.Transparent, ReelColors.Ink))
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(Modifier.fillMaxWidth().height(280.dp).background(ReelColors.Ink2)) {
+                        AsyncImage(
+                            model = film.backdropUrl ?: film.posterUrl,
+                            contentDescription = film.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    translationY = parallaxY
+                                    alpha = (1f - parallaxY / 360f).coerceIn(0.35f, 1f)
+                                }
                         )
-                    )
-                }
-            }
-
-            // Poster + Title Header
-            item {
-                Row(
-                    modifier = Modifier.padding(horizontal = 20.dp).offset(y = (-56).dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    PosterImage(
-                        url = film.posterUrl,
-                        contentDescription = film.title,
-                        referer = film.posterReferer,
-                        modifier = Modifier.width(106.dp)
-                    )
-                    Column(Modifier.weight(1f)) {
-                        Text(film.title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black, fontSize = 26.sp, color = ReelColors.Paper)
-                        if (film.originalTitle.isNotBlank()) {
-                            Text(film.originalTitle, fontFamily = FontFamily.Serif, fontSize = 13.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        val meta = listOfNotNull(film.year?.toString(), film.region.takeIf(String::isNotBlank), film.formattedDuration().takeIf(String::isNotBlank)).joinToString(" · ")
-                        if (meta.isNotBlank()) Text(meta, fontSize = 12.5.sp, color = ReelColors.Dim)
-                        if (film.director.isNotBlank()) {
-                            Text("导演 ${film.director}", fontSize = 12.5.sp, color = ReelColors.Paper, modifier = Modifier.padding(top = 4.dp))
+                        Box(
+                            Modifier.fillMaxSize().background(
+                                Brush.verticalGradient(listOf(Color(0x6616130F), Color.Transparent, ReelColors.Ink))
+                            )
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, end = 20.dp, top = 204.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        PosterImage(
+                            url = film.posterUrl,
+                            contentDescription = film.title,
+                            referer = film.posterReferer,
+                            modifier = Modifier.width(106.dp)
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(film.title, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Black, fontSize = 26.sp, color = ReelColors.Paper)
+                            if (film.originalTitle.isNotBlank()) {
+                                Text(film.originalTitle, fontFamily = FontFamily.Serif, fontSize = 13.sp, color = ReelColors.Dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            val meta = listOfNotNull(film.year?.toString(), film.region.takeIf(String::isNotBlank), film.formattedDuration().takeIf(String::isNotBlank)).joinToString(" · ")
+                            if (meta.isNotBlank()) Text(meta, fontSize = 12.5.sp, color = ReelColors.Dim)
+                            if (film.director.isNotBlank()) {
+                                Text("导演 ${film.director}", fontSize = 12.5.sp, color = ReelColors.Paper, modifier = Modifier.padding(top = 4.dp))
+                            }
                         }
                     }
                 }
@@ -175,7 +175,7 @@ fun DetailScreen(
 
             // Play CTA + Routes directly below Play CTA + Quick actions (Seen / Follow)
             item {
-                Column(Modifier.padding(horizontal = 20.dp).offset(y = (-34).dp)) {
+                Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 12.dp)) {
                     AnimatedContent(
                         targetState = state.routeState,
                         transitionSpec = {

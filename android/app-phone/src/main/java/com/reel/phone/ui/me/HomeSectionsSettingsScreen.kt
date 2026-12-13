@@ -14,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -25,6 +27,7 @@ import com.reel.core.data.MediaRepository
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.model.HomeSectionDefaults
 import com.reel.core.model.HomeSectionPref
+import com.reel.phone.ui.motion.lamplitStaggeredEntrance
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -71,6 +74,7 @@ fun HomeSectionsSettingsScreen(
     viewModel: HomeSectionsSettingsViewModel = hiltViewModel()
 ) {
     val sections by viewModel.sections.collectAsState()
+    val haptic = LocalHapticFeedback.current
 
     Column(
         modifier = Modifier
@@ -111,14 +115,20 @@ fun HomeSectionsSettingsScreen(
         LazyColumn(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .weight(1f)
+                .widthIn(max = 720.dp)
+                .align(Alignment.CenterHorizontally)
         ) {
             itemsIndexed(sections, key = { _, s -> s.id }) { idx, sec ->
                 Surface(
                     color = ReelColors.Ink2,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, ReelColors.Line),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .animateItem()
+                        .lamplitStaggeredEntrance(idx)
+                        .fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
@@ -140,7 +150,10 @@ fun HomeSectionsSettingsScreen(
                             )
                         }
                         IconButton(
-                            onClick = { viewModel.moveUp(idx) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.moveUp(idx)
+                            },
                             enabled = idx > 0
                         ) {
                             Icon(
@@ -151,7 +164,10 @@ fun HomeSectionsSettingsScreen(
                             )
                         }
                         IconButton(
-                            onClick = { viewModel.moveDown(idx) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.moveDown(idx)
+                            },
                             enabled = idx < sections.lastIndex
                         ) {
                             Icon(
@@ -163,7 +179,10 @@ fun HomeSectionsSettingsScreen(
                         }
                         Switch(
                             checked = sec.enabled,
-                            onCheckedChange = { viewModel.toggle(sec.id, it) },
+                            onCheckedChange = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.toggle(sec.id, it)
+                            },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = ReelColors.LampInk,
                                 checkedTrackColor = ReelColors.Lamp,
