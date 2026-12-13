@@ -26,7 +26,42 @@ data class TvReleaseInfo(
 )
 
 object TvUpdateChecker {
+    internal const val PRIMARY_VERSION_URL = "https://dl.chenzijian.cn/zhangdeng/version.json"
     private const val RELEASES_API = "https://api.github.com/repos/Jianzichen/zhangdeng/releases?per_page=15"
+
+    /**
+     * Parses primary Worker version.json for TV updates.
+     * Supports either a nested `"tv": { ... }` object or top-level TV fields (`tag` starting with `tv-`
+     * or `downloadUrl` containing `zhangdeng-tv-`). Rejects Phone APKs so TV never cross-installs Phone builds.
+     */
+    internal fun parsePrimaryTvVersionJson(rawJson: String, currentVersionName: String): TvReleaseInfo? {
+        val root = Json.parseToJsonElement(rawJson).jsonObject
+        val tvNode = root["tv"]?.let { runCatching { it.jsonObject }.getOrNull() } ?: root
+        val tag = tvNode["tag"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val versionName = tvNode["versionName"]?.jsonPrimitive?.content?.trim().orEmpty().ifBlank { tag }
+        val downloadUrl = tvNode["downloadUrl"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val notes = tvNode["notes"]?.jsonPrimitive?.content?.trim().orEmpty()
+        if (versionName.isBlank() || downloadUrl.isBlank()) {
+            error("Worker version.json 缺少必要字段")
+        }
+        val isExplicitTvNode = root["tv"] != null
+        val isTvRelease = isExplicitTvNode ||
+            tag.startsWith("tv-", ignoreCase = true) ||
+            downloadUrl.contains("zhangdeng-tv-", ignoreCase = true)
+        if (!isTvRelease) {
+            error("Worker 主地址当前返回非 TV 包，自动回退 TV 源")
+        }
+        val cleanVer = versionName.removePrefix("tv-v").removePrefix("v").removePrefix("V")
+        return if (isNewerVersion(cleanVer, currentVersionName)) {
+            TvReleaseInfo(
+                versionName = cleanVer,
+                downloadUrl = downloadUrl,
+                releaseNotes = notes
+            )
+        } else {
+            null
+        }
+    }
 
     fun parseLatestTvRelease(rawJson: String, currentVersionName: String): TvReleaseInfo? {
         val arr = runCatching { Json.parseToJsonElement(rawJson).jsonArray }.getOrNull() ?: return null
@@ -71,6 +106,28 @@ object TvUpdateChecker {
 
     suspend fun checkUpdate(client: OkHttpClient, currentVersionName: String): Result<TvReleaseInfo?> =
         withContext(Dispatchers.IO) {
+            // 1. Primary: Cloudflare Worker version.json (5s timeout, domestic direct)
+            val primaryRes = runCatching {
+                val fastClient = client.newBuilder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(5, TimeUnit.SECONDS)
+                    .callTimeout(5, TimeUnit.SECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .build()
+                val req = Request.Builder()
+                    .url(PRIMARY_VERSION_URL)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android TV) zhangdeng-tv/$currentVersionName")
+                    .build()
+                fastClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("Worker HTTP ${resp.code}")
+                    parsePrimaryTvVersionJson(resp.body?.string().orEmpty(), currentVersionName)
+                }
+            }
+            if (primaryRes.isSuccess) return@withContext primaryRes
+
+            // 2. Fallback: GitHub Releases API (scans 15 releases for zhangdeng-tv-*.apk)
             runCatching {
                 val req = Request.Builder()
                     .url(RELEASES_API)
@@ -116,14 +173,17 @@ object TvUpdateChecker {
                     .followSslRedirects(true)
                     .build()
 
-                // Prefer fast domestic GitHub mirrors first so TV boxes in mainland China don't hang 60s+ on github.com
+                // Direct Worker URL (e.g. dl.chenzijian.cn) is used directly without prepending mirrors;
+                // Fallback GitHub URLs prefer fast domestic mirrors first.
                 val candidateUrls = buildList {
-                    if (release.downloadUrl.startsWith("https://github.com/")) {
+                    if (release.downloadUrl.startsWith("https://github.com/", ignoreCase = true)) {
                         add("https://gh-proxy.org/${release.downloadUrl}")
                         add("https://gh-proxy.com/${release.downloadUrl}")
                         add("https://ghfast.top/${release.downloadUrl}")
+                        add(release.downloadUrl)
+                    } else {
+                        add(release.downloadUrl)
                     }
-                    add(release.downloadUrl)
                 }
 
                 var lastError: Throwable? = null
@@ -193,17 +253,28 @@ object TvUpdateChecker {
 
     private fun launchApkInstaller(context: Context, apkFile: File): Boolean {
         val needsNewTask = context !is Activity
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
-        ) {
-            val permIntent = Intent(
+        val pm = context.packageManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !pm.canRequestPackageInstalls()) {
+            // Many Chinese TV / projector ROMs (e.g. JMGO, Xiaomi TV, Hisense) strip ACTION_MANAGE_UNKNOWN_APP_SOURCES.
+            // Only redirect if the settings Activity actually exists; otherwise proceed directly to PackageInstaller.
+            val perAppIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}")
             ).apply {
                 if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(permIntent)
-            return false
+            val genericIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val resolvedSettings = when {
+                perAppIntent.resolveActivity(pm) != null -> perAppIntent
+                genericIntent.resolveActivity(pm) != null -> genericIntent
+                else -> null
+            }
+            if (resolvedSettings != null) {
+                val opened = runCatching { context.startActivity(resolvedSettings) }.isSuccess
+                if (opened) return false
+            }
         }
         val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
@@ -211,12 +282,21 @@ object TvUpdateChecker {
             apkFile.setReadable(true, false)
             Uri.fromFile(apkFile)
         }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
+        val launched = runCatching { context.startActivity(viewIntent) }.isSuccess
+        if (!launched) {
+            @Suppress("DEPRECATION")
+            val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                data = uri
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(installIntent)
+        }
         return true
     }
 }

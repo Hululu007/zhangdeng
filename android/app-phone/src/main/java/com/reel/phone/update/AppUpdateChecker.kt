@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -28,24 +29,68 @@ class AppUpdateChecker @Inject constructor(
 ) {
     companion object {
         private const val REPO = "Jianzichen/zhangdeng"
+        internal const val PRIMARY_VERSION_URL = "https://dl.chenzijian.cn/zhangdeng/version.json"
         private const val API_RELEASES_URL = "https://api.github.com/repos/$REPO/releases?per_page=15"
         private const val WEB_LATEST_URL = "https://github.com/$REPO/releases/latest"
         const val RELEASES_PAGE_URL = "https://github.com/$REPO/releases"
     }
 
     /**
-     * Resilient multi-strategy GitHub Releases update check:
-     * 1) GitHub REST API full releases list (scans up to 15 releases, skips tv-* tags & TV APKs)
-     * 2) Fallback: github.com/releases/latest 302 Location redirect (zero API rate limit)
+     * Resilient multi-strategy update check:
+     * 1) Primary: Cloudflare Worker version.json (dl.chenzijian.cn, 5s timeout, domestic direct)
+     * 2) Fallback 1: GitHub REST API full releases list (scans up to 15 releases, skips tv-* tags & TV APKs)
+     * 3) Fallback 2: github.com/releases/latest 302 Location redirect (zero API rate limit)
      */
     suspend fun checkLatest(currentVersion: String): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
+        val primaryRes = runCatching { fetchFromPrimaryWorker(currentVersion) }
+        if (primaryRes.isSuccess) return@withContext primaryRes
+
         val apiRes = runCatching { fetchFromGitHubApi(currentVersion) }
         if (apiRes.isSuccess) return@withContext apiRes
 
         val redirectRes = runCatching { fetchFromWebRedirect(currentVersion) }
         if (redirectRes.isSuccess) return@withContext redirectRes
 
-        Result.failure(apiRes.exceptionOrNull() ?: redirectRes.exceptionOrNull() ?: Exception("网络不可用"))
+        Result.failure(
+            primaryRes.exceptionOrNull()
+                ?: apiRes.exceptionOrNull()
+                ?: redirectRes.exceptionOrNull()
+                ?: Exception("网络不可用")
+        )
+    }
+
+    private fun fetchFromPrimaryWorker(currentVersion: String): AppUpdateInfo? {
+        val fastClient = okHttpClient.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+        val req = Request.Builder()
+            .url(PRIMARY_VERSION_URL)
+            .header("Accept", "application/json")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) zhangdeng/$currentVersion")
+            .build()
+        fastClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Worker HTTP ${resp.code}")
+            val raw = resp.body?.string().orEmpty()
+            return parsePrimaryVersionJson(raw, currentVersion)
+        }
+    }
+
+    internal fun parsePrimaryVersionJson(rawJson: String, currentVersion: String): AppUpdateInfo? {
+        val obj = JSONObject(rawJson)
+        val tag = obj.optString("tag", "").trim()
+        val ver = obj.optString("versionName", "").trim().ifBlank { tag }
+        val dlUrl = obj.optString("downloadUrl", "").trim()
+        val notes = obj.optString("notes", "").trim()
+        if (ver.isBlank() || dlUrl.isBlank()) error("Worker version.json 缺少必要字段")
+        // Never cross-install a TV APK on Phone/Pad
+        if (tag.startsWith("tv-", ignoreCase = true) || dlUrl.contains("zhangdeng-tv-", ignoreCase = true)) {
+            error("Worker 返回的是 TV 安装包，跳过并回退")
+        }
+        return buildUpdateIfNewer(tag = ver, apkUrl = dlUrl, notes = notes, currentVersion = currentVersion)
     }
 
     private fun fetchFromGitHubApi(currentVersion: String): AppUpdateInfo? {
@@ -146,12 +191,16 @@ class AppUpdateChecker @Inject constructor(
                     .build()
 
                 val candidateUrls = buildList {
-                    if (info.downloadUrl.startsWith("https://github.com/")) {
+                    if (info.downloadUrl.startsWith("https://github.com/", ignoreCase = true)) {
+                        // Fallback GitHub URL: prefer domestic mirrors first
                         add("https://gh-proxy.org/${info.downloadUrl}")
                         add("https://gh-proxy.com/${info.downloadUrl}")
                         add("https://ghfast.top/${info.downloadUrl}")
+                        add(info.downloadUrl)
+                    } else {
+                        // Direct Worker URL (e.g. dl.chenzijian.cn): use directly without prepending mirrors
+                        add(info.downloadUrl)
                     }
-                    add(info.downloadUrl)
                 }
 
                 var lastError: Throwable? = null
@@ -217,15 +266,15 @@ class AppUpdateChecker @Inject constructor(
     }
 
     private fun launchApkInstaller(context: Context, apkFile: File): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
-        ) {
+        val pm = context.packageManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !pm.canRequestPackageInstalls()) {
             val permIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}")
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(permIntent)
-            return false
+            if (permIntent.resolveActivity(pm) != null && runCatching { context.startActivity(permIntent) }.isSuccess) {
+                return false
+            }
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val installIntent = Intent(Intent.ACTION_VIEW).apply {

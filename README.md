@@ -24,8 +24,8 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.2.13）**：[zhangdeng-v0.2.13-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.13/zhangdeng-v0.2.13-release.apk)（Android 8.0+）
-- **TV 大屏版最新 APK（v0.1.9）**：[zhangdeng-tv-v0.1.9-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.9/zhangdeng-tv-v0.1.9-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
+- **手机 / 平板版最新 APK（v0.2.14）**：[zhangdeng-v0.2.14-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.14/zhangdeng-v0.2.14-release.apk)（Android 8.0+）
+- **TV 大屏版最新 APK（v0.1.10）**：[zhangdeng-tv-v0.1.10-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.10/zhangdeng-tv-v0.1.10-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -60,6 +60,10 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### 手机 / 平板版 v0.2.14 & TV 版 v0.1.10（2026-12-13）
+- **双端接入私有 Cloudflare Worker 更新主通道（`dl.chenzijian.cn`）**：优先读取 `https://dl.chenzijian.cn/zhangdeng/version.json`（5 秒超时）并直接下载 `downloadUrl` 不拼接第三方镜像，保留应用内下载 → 拉起安装；主地址不可达/超时/403 或非匹配端包时自动防串包回退至 GitHub Releases API + 国内镜像兜底。
+- **修复坚果投影等定制 TV 系统安装器崩溃**：在调起「未知来源安装权限页」前增加 `resolveActivity()` 探测，遇到精简了该系统页的投影/电视系统时直接拉起系统安装器（`ACTION_VIEW` → `ACTION_INSTALL_PACKAGE` 双兜底），彻底解决 `No Activity found to handle MANAGE_UNKNOWN_APP_SOURCES`。
 
 ### 手机 / 平板版 v0.2.13（2026-12-13）
 - **四大一级页顶栏像素级对齐**：将「片库」副标题移出顶栏行并统一首页 / 片库 / 短剧 / 我的四页顶栏高度（`minHeight = 48.dp`），切换底部 Tab 标题不再上下跳动。
@@ -161,5 +165,5 @@ cd android
 ./gradlew :app-tv:assembleRelease
 ```
 输出 APK 分别位于：
-- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.13-release.apk`
-- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.9-release.apk`
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.14-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.10-release.apk`
