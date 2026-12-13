@@ -62,6 +62,7 @@ import com.reel.core.designsystem.theme.ReelColors
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -98,6 +99,7 @@ fun TvSettingsScreen(
     val syncState by viewModel.syncState.collectAsState()
     val familyQrPayload by viewModel.familyQrPayload.collectAsState()
     val importTick by viewModel.importCompletedTick.collectAsState()
+    val activityContext = LocalContext.current
     var selectedCategory by remember { mutableStateOf(SettingsCategory.SOURCES) }
     var showLanDialog by remember { mutableStateOf(false) }
     val categoryRequesters = remember { SettingsCategory.entries.associateWith { FocusRequester() } }
@@ -423,14 +425,34 @@ fun TvSettingsScreen(
                         }
                         state.pendingUpdate?.let { rel ->
                             item {
-                                val label = state.downloadProgress?.let { "下载中 $it%" } ?: "立即安装 v${rel.versionName}"
-                                ActionSettingRow(
-                                    title = "发现新版本 v${rel.versionName}",
-                                    description = rel.releaseNotes.ifBlank { "点击右侧按钮应用内下载并调起安装" },
-                                    buttonText = label,
-                                    primary = true,
-                                    onClick = viewModel::installPendingUpdate
-                                )
+                                val pct = state.downloadProgress
+                                val label = pct?.let { "下载中 $it%" } ?: "立即安装 v${rel.versionName}"
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    ActionSettingRow(
+                                        title = "发现新版本 v${rel.versionName}",
+                                        description = rel.releaseNotes.ifBlank { "点击右侧按钮应用内下载并调起安装" },
+                                        buttonText = label,
+                                        primary = true,
+                                        onClick = { viewModel.installPendingUpdate(activityContext) }
+                                    )
+                                    if (pct != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(8.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(ReelColors.Ink3)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth((pct / 100f).coerceIn(0.03f, 1f))
+                                                    .height(8.dp)
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(ReelColors.Lamp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

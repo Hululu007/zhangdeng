@@ -1,5 +1,6 @@
 package com.reel.tv.ui.components
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -263,6 +264,12 @@ fun TvSectionTitle(
     }
 }
 
+private val OuterHaloShape = RoundedCornerShape(14.dp)
+private val FocusedOuterBorder = BorderStroke(2.5.dp, TvFocusRingColor)
+private val TransparentBorder = BorderStroke(0.dp, Color.Transparent)
+private val UnfocusedInnerBorder = BorderStroke(1.dp, ReelColors.Line)
+private val FocusScaleAnimSpec = tween<Float>(durationMillis = 105, easing = FastOutSlowInEasing)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TvFocusCard(
@@ -280,7 +287,11 @@ fun TvFocusCard(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     var isFocused by remember { mutableStateOf(false) }
-    val scale = if (isFocused) focusedScale else 1.0f
+    val animatedScale by animateFloatAsState(
+        targetValue = if (isFocused) focusedScale else 1.0f,
+        animationSpec = FocusScaleAnimSpec,
+        label = "tv_focus_scale"
+    )
 
     val menuKeyMod = if (onMenuClick != null) {
         Modifier.onPreviewKeyEvent { keyEvent ->
@@ -312,33 +323,24 @@ fun TvFocusCard(
         )
     }
 
-    val outerHaloShape = RoundedCornerShape(14.dp)
-
-    // Apple TV / Infuse double-ring floating halo: outer warm-gold ring separated by a 3dp breathing gap
-    // so the focus ring NEVER covers or crops into the poster artwork itself.
+    // Apple TV / Infuse double-ring floating halo: GPU-animated scale inside graphicsLayer for 60fps D-pad fluidity
     Box(
         modifier = modifier
             .zIndex(if (isFocused) 10f else 0f)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                scaleX = animatedScale
+                scaleY = animatedScale
                 alpha = if (isFocused) 1.0f else dimUnfocusedAlpha
             }
             .border(
-                border = BorderStroke(
-                    width = if (isFocused) 2.5.dp else 0.dp,
-                    color = if (isFocused) TvFocusRingColor else Color.Transparent
-                ),
-                shape = outerHaloShape
+                border = if (isFocused) FocusedOuterBorder else TransparentBorder,
+                shape = OuterHaloShape
             )
             .padding(3.dp)
             .clip(shape)
             .background(containerColor)
             .border(
-                border = BorderStroke(
-                    width = if (isFocused) 0.dp else 1.dp,
-                    color = if (isFocused) Color.Transparent else ReelColors.Line
-                ),
+                border = if (isFocused) TransparentBorder else UnfocusedInnerBorder,
                 shape = shape
             )
             .onFocusChanged { st ->

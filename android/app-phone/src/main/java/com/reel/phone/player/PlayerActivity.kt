@@ -1078,7 +1078,11 @@ private fun PlayerScreen(
         cellularPromptMode?.let { mode ->
             val isSwitched = mode == "switched"
             val remainMs = if (durationMs > 0L) (durationMs - positionMs).coerceAtLeast(0L) else 0L
-            val trafficEstimate = estimateTrafficUsageText(durationMs = durationMs, remainMs = if (isSwitched) remainMs else durationMs)
+            val trafficMsg = formatConciseCellularMessage(
+                isSwitched = isSwitched,
+                durationMs = durationMs,
+                remainMs = if (isSwitched) remainMs else durationMs
+            )
             AlertDialog(
                 onDismissRequest = {
                     if (isSwitched) cellularPromptMode = null else onBack()
@@ -1086,32 +1090,20 @@ private fun PlayerScreen(
                 containerColor = ReelColors.Ink2,
                 title = {
                     Text(
-                        text = if (isSwitched) "已切换至移动数据" else "当前正在使用移动数据",
+                        text = if (isSwitched) "已切换至移动数据" else "正在使用移动数据",
                         fontFamily = FontFamily.Serif,
                         fontWeight = FontWeight.Bold,
                         color = ReelColors.Paper
                     )
                 },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = if (isSwitched) {
-                                "当前网络：$activeNetworkLabel（已从 Wi-Fi 断开），已为您自动暂停播放。"
-                            } else {
-                                "当前网络：$activeNetworkLabel（非 Wi-Fi 环境）。"
-                            },
-                            fontSize = 13.sp,
-                            color = ReelColors.BodyText,
-                            lineHeight = 19.sp
-                        )
-                        Text(
-                            text = trafficEstimate,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ReelColors.Lamp,
-                            lineHeight = 19.sp
-                        )
-                    }
+                    Text(
+                        text = trafficMsg,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = ReelColors.Lamp,
+                        lineHeight = 20.sp
+                    )
                 },
                 confirmButton = {
                     TextButton(onClick = {
@@ -1122,7 +1114,7 @@ private fun PlayerScreen(
                             isPlaying = true
                         }
                     }) {
-                        Text("继续使用流量播放", color = ReelColors.Lamp, fontWeight = FontWeight.Bold)
+                        Text("继续播放", color = ReelColors.Lamp, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
@@ -1164,18 +1156,17 @@ private fun describeCurrentNetwork(context: Context): String {
     }
 }
 
-private fun estimateTrafficUsageText(durationMs: Long, remainMs: Long): String {
+private fun formatConciseCellularMessage(isSwitched: Boolean, durationMs: Long, remainMs: Long): String {
     val effectiveMs = if (remainMs > 0L) remainMs else durationMs
     if (effectiveMs <= 0L) {
-        return "预计流量消耗：高清 1080P 约 0.9 GB – 1.3 GB / 小时（45 分钟剧集约 700 MB）。"
+        return if (isSwitched) "已暂停播放，高清约消耗 0.9 – 1.3 GB / 小时" else "高清预计消耗约 0.9 – 1.3 GB / 小时"
     }
     val minutes = (effectiveMs / 60_000.0).coerceAtLeast(1.0)
-    // Typical 1080p HLS bitrate 1.8~3.0 Mbps -> ~13.5~22.5 MB/min
     val lowMb = (minutes * 14.0).toInt().coerceAtLeast(10)
     val highMb = (minutes * 22.0).toInt().coerceAtLeast(lowMb + 10)
     fun fmt(mb: Int): String = if (mb >= 1024) "%.1f GB".format(mb / 1024.0) else "$mb MB"
-    val minLabel = "${minutes.toInt()} 分钟"
-    return "预计消耗流量（按 $minLabel 高清估算）：约 ${fmt(lowMb)} – ${fmt(highMb)}"
+    val range = "${fmt(lowMb)} – ${fmt(highMb)}"
+    return if (isSwitched) "已暂停播放，剩余约消耗 $range 流量" else "本片预计消耗约 $range 流量"
 }
 
 private fun formatTime(ms: Long): String {

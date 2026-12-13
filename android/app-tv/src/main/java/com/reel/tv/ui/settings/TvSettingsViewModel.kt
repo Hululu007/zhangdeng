@@ -252,12 +252,19 @@ class TvSettingsViewModel @Inject constructor(
             }
     }
 
-    fun installPendingUpdate() {
+    fun installPendingUpdate(launcherContext: Context = appContext) {
         val rel = updateFlow.value ?: return
+        if (progressFlow.value != null) return
         viewModelScope.launch {
+            progressFlow.value = 0
             statusFlow.value = "正在下载 v${rel.versionName}..."
-            TvUpdateChecker.downloadAndInstall(appContext, okHttpClient, rel) { pct ->
+            TvUpdateChecker.downloadAndInstall(launcherContext, okHttpClient, rel) { pct ->
                 progressFlow.value = pct
+                statusFlow.value = if (pct >= 100) {
+                    "下载完成，正在拉起系统安装器..."
+                } else {
+                    "正在下载 v${rel.versionName}（$pct%）..."
+                }
             }.onSuccess { launched ->
                 progressFlow.value = null
                 statusFlow.value = if (launched) {

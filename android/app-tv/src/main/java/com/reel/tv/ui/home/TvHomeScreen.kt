@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -428,8 +429,7 @@ fun TvHomeScreen(
                     }
                 }
 
-                items(state.rows, key = { it.id }) { row ->
-                    val rowIndex = state.rows.indexOf(row)
+                itemsIndexed(state.rows, key = { _, row -> row.id }) { rowIndex, row ->
                     val lazyItemIndex = (if (state.continueWatching.isNotEmpty()) 1 else 0) + rowIndex
                     val showInlineToolbar = !showTopHeader && rowIndex == 0
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

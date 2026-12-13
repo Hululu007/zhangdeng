@@ -6,7 +6,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.AnimationSpec
-import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -97,7 +97,7 @@ class MainTvActivity : ComponentActivity() {
 
         val fastTvBringIntoView = object : BringIntoViewSpec {
             override val scrollAnimationSpec: AnimationSpec<Float> =
-                tween(durationMillis = 75, easing = LinearOutSlowInEasing)
+                tween(durationMillis = 140, easing = FastOutSlowInEasing)
 
             // Reserve density-scaled leading/trailing margins so:
             // 1. 1.05x-1.08x scaled focus rings NEVER clip against leading edges

@@ -265,8 +265,8 @@ fun SettingsScreen(
                 item {
                     SettingsRowCard(
                         icon = Icons.Default.Sync,
-                        title = "多端同步与备份",
-                        detail = "局域网无感续看 / 本地备份",
+                        title = "多端同步",
+                        detail = "局域网同步与备份",
                         onClick = onOpenFamilySync
                     )
                 }

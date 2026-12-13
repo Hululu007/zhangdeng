@@ -382,10 +382,19 @@ fun FamilySyncScreen(
                                     Button(
                                         onClick = { viewModel.syncNow(overwriteSources = false) },
                                         enabled = !state.isSyncing,
-                                        colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Lamp, contentColor = ReelColors.LampInk),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ReelColors.Lamp,
+                                            contentColor = Color(0xFF16130F),
+                                            disabledContainerColor = ReelColors.Lamp.copy(alpha = 0.55f),
+                                            disabledContentColor = Color(0xFF16130F)
+                                        ),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text(if (state.isSyncing) "同步中…" else "立即双向同步", fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = if (state.isSyncing) "同步中…" else "立即双向同步",
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -500,15 +509,17 @@ fun FamilySyncScreen(
                                         exportDocLauncher.launch("zhangdeng-backup-$stamp.json")
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = ReelColors.Ink3, contentColor = ReelColors.Paper),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("导出备份 (.json)")
+                                    Text("导出备份", maxLines = 1)
                                 }
                                 OutlinedButton(
                                     onClick = { importDocLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    Text("从文件恢复", color = ReelColors.Lamp)
+                                    Text("从文件恢复", color = ReelColors.Lamp, maxLines = 1)
                                 }
                             }
                         }

@@ -1,5 +1,6 @@
 package com.reel.tv.update
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -142,17 +143,20 @@ object TvUpdateChecker {
                                     val buf = ByteArray(16 * 1024)
                                     var downloaded = 0L
                                     var lastPct = -1
+                                    val effectiveTotal = if (total > 0L) total else 13_000_000L
                                     while (true) {
                                         val n = input.read(buf)
                                         if (n <= 0) break
                                         out.write(buf, 0, n)
                                         downloaded += n
-                                        if (total > 0L) {
-                                            val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
-                                            if (pct != lastPct) {
-                                                lastPct = pct
-                                                onProgress(pct)
-                                            }
+                                        val pct = if (total > 0L) {
+                                            ((downloaded * 100) / effectiveTotal).toInt().coerceIn(1, 99)
+                                        } else {
+                                            ((downloaded * 95) / effectiveTotal).toInt().coerceIn(1, 95)
+                                        }
+                                        if (pct != lastPct) {
+                                            lastPct = pct
+                                            onProgress(pct)
                                         }
                                     }
                                 }
@@ -183,13 +187,16 @@ object TvUpdateChecker {
     }
 
     private fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        val needsNewTask = context !is Activity
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
             val permIntent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:${context.packageName}")
-            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ).apply {
+                if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             context.startActivity(permIntent)
             return false
         }
@@ -201,7 +208,8 @@ object TvUpdateChecker {
         }
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (needsNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
         return true

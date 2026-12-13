@@ -24,8 +24,8 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.2.9）**：[zhangdeng-v0.2.9-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.9/zhangdeng-v0.2.9-release.apk)（Android 8.0+）
-- **TV 大屏版最新 APK（v0.1.6）**：[zhangdeng-tv-v0.1.6-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.6/zhangdeng-tv-v0.1.6-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
+- **手机 / 平板版最新 APK（v0.2.10）**：[zhangdeng-v0.2.10-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.10/zhangdeng-v0.2.10-release.apk)（Android 8.0+）
+- **TV 大屏版最新 APK（v0.1.7）**：[zhangdeng-tv-v0.1.7-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.7/zhangdeng-tv-v0.1.7-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -58,6 +58,11 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### 手机 / 平板版 v0.2.10 & TV 版 v0.1.7（2026-12-13）
+- **手机端移动数据提示精简 & 多端同步页排版优化**：精简移动数据弹窗文案只突出预估流量关键信息；优化设置项「多端同步」与备份页「导出备份」按钮单行对齐及主按钮文字对比度。
+- **TV 端遥控方向键丝滑度优化**：重构 `TvFocusCard` 将缩放动画与边框对象移出高频重组路径，平滑滚动缓动曲线，并优化首页行索引查找。
+- **TV 端应用内更新体验修复**：新增可视化琥珀色下载进度条（兼容镜像分块无长度流），改用当前 Activity 上下文拉起系统安装器解决下载完未弹出安装的问题。
 
 ### 手机 / 平板版 v0.2.9 & TV 版 v0.1.6（2026-12-13）
 - **手机端移动数据保护与流量预估**：播放中从 Wi-Fi 切换至移动数据时自动暂停并弹窗提示当前网络；使用移动数据起播时弹窗提示当前网络并按影片时长/高清码率预估流量消耗（MB / GB）。
@@ -131,5 +136,5 @@ cd android
 ./gradlew :app-tv:assembleRelease
 ```
 输出 APK 分别位于：
-- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.9-release.apk`
-- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.6-release.apk`
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.10-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.7-release.apk`
