@@ -22,8 +22,8 @@ android {
         applicationId = "com.reel.phone"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.2.7"
+        versionCode = 10
+        versionName = "0.2.8"
         buildConfigField("String", "TMDB_API_KEY", "\"$tmdbApiKey\"")
     }
 

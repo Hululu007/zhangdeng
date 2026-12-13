@@ -24,8 +24,8 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.2.7）**：[zhangdeng-v0.2.7-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.7/zhangdeng-v0.2.7-release.apk)（Android 8.0+）
-- **TV 大屏版最新 APK（v0.1.4）**：[zhangdeng-tv-v0.1.4-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.4/zhangdeng-tv-v0.1.4-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
+- **手机 / 平板版最新 APK（v0.2.8）**：[zhangdeng-v0.2.8-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.8/zhangdeng-v0.2.8-release.apk)（Android 8.0+）
+- **TV 大屏版最新 APK（v0.1.5）**：[zhangdeng-tv-v0.1.5-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.5/zhangdeng-tv-v0.1.5-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -58,6 +58,9 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### 手机 / 平板版 v0.2.8 & TV 版 v0.1.5（2026-12-12）
+- **修复 `v0.2.7` / `tv-v0.1.4` 启动闪退**：为 `:core:data` 补齐 `kotlin.serialization` 编译插件以生成多端同步协议序列化器，并为局域网同步协程补充全局异常保护，彻底杜绝同步异常导致主进程闪退。
 
 ### 手机 / 平板版 v0.2.7 & TV 版 v0.1.4（2026-12-11）
 - **局域网多端家庭无感同步（手机 / Pad / TV）**：零账号、纯本地。同 Wi-Fi 下自动发现设备，首次扫码或输入家庭码入组后永久无感双向同步「继续观看进度、追剧、影视源配置与首页板块」；影视源默认智能去重合并（新增/同源更新/删除墓碑/空库防误清空保护），并提供「以本机源覆盖全屋」手动兜底；TV 端自动保留本机「短剧」开关不被覆盖。
@@ -122,5 +125,5 @@ cd android
 ./gradlew :app-tv:assembleRelease
 ```
 输出 APK 分别位于：
-- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.7-release.apk`
-- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.4-release.apk`
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.8-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.5-release.apk`

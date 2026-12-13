@@ -83,4 +83,35 @@ class SyncMergeEngineTest {
         // Older remote payload is ignored
         assertNull(SyncMergeEngine.mergeHomeSections(tvLocal, 9000L, phoneRemote, targetIsTv = true))
     }
+
+    @Test
+    fun syncModels_serializeAndDeserializeRoundTrip() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val beacon = SyncBeacon("dev1", "我的手机", SyncDeviceType.PHONE, "123456", 18960)
+        val encodedBeacon = json.encodeToString(SyncBeacon.serializer(), beacon)
+        assertEquals(beacon, json.decodeFromString(SyncBeacon.serializer(), encodedBeacon))
+
+        val snapshot = LamplitSyncSnapshot(
+            deviceId = "dev1",
+            deviceName = "我的手机",
+            deviceType = SyncDeviceType.PHONE,
+            histories = listOf(SyncHistoryRecord("s1:1", "繁花", siteKey = "s1", siteName = "量子", vodId = "1", positionMs = 12345L, updatedAt = 999L))
+        )
+        val encodedSnap = json.encodeToString(LamplitSyncSnapshot.serializer(), snapshot)
+        val decodedSnap = json.decodeFromString(LamplitSyncSnapshot.serializer(), encodedSnap)
+        assertEquals(1, decodedSnap.histories.size)
+        assertEquals(12345L, decodedSnap.histories[0].positionMs)
+
+        val handoff = HandoffPlayRequest(
+            fromDeviceName = "我的手机",
+            mediaId = "s1:1",
+            title = "繁花",
+            siteKey = "s1",
+            vodId = "1",
+            episodeIndex = 2,
+            positionMs = 60_000L
+        )
+        val encodedHandoff = json.encodeToString(HandoffPlayRequest.serializer(), handoff)
+        assertEquals(handoff, json.decodeFromString(HandoffPlayRequest.serializer(), encodedHandoff))
+    }
 }

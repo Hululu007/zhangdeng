@@ -9,6 +9,7 @@ import com.reel.core.database.dao.SourceConfigDao
 import com.reel.core.database.dao.WatchlistDao
 import com.reel.core.database.prefs.ReelPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,7 +74,10 @@ class LanSyncEngine @Inject constructor(
     private val prefs: ReelPreferences,
     private val okHttpClient: OkHttpClient
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val syncErrorHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.w(TAG, "LanSyncEngine background error: ${throwable.message}", throwable)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + syncErrorHandler)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = false }
     private val prettyJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; prettyPrint = true }
 
@@ -455,7 +459,10 @@ class LanSyncEngine @Inject constructor(
             refreshIdentityState()
             while (isActive && running && !srv.isClosed) {
                 val client = runCatching { srv.accept() }.getOrNull() ?: break
-                launch { handleHttpClient(client) }
+                launch {
+                    runCatching { handleHttpClient(client) }
+                        .onFailure { Log.w(TAG, "HTTP sync handler error: ${it.message}") }
+                }
             }
         }
     }
@@ -599,19 +606,19 @@ class LanSyncEngine @Inject constructor(
 
     fun broadcastBeaconOnce() {
         scope.launch {
-            val st = _uiState.value
-            val port = serverSocket?.localPort ?: return@launch
-            if (st.deviceId.isBlank() || port <= 0) return@launch
-            val payload = json.encodeToString(
-                SyncBeacon(
-                    deviceId = st.deviceId,
-                    deviceName = st.deviceName,
-                    deviceType = currentDeviceType,
-                    familyId = st.familyId,
-                    port = port
-                )
-            ).toByteArray(StandardCharsets.UTF_8)
             runCatching {
+                val st = _uiState.value
+                val port = serverSocket?.localPort ?: return@launch
+                if (st.deviceId.isBlank() || port <= 0) return@launch
+                val payload = json.encodeToString(
+                    SyncBeacon(
+                        deviceId = st.deviceId,
+                        deviceName = st.deviceName,
+                        deviceType = currentDeviceType,
+                        familyId = st.familyId,
+                        port = port
+                    )
+                ).toByteArray(StandardCharsets.UTF_8)
                 DatagramSocket().use { sock ->
                     sock.broadcast = true
                     val packet = DatagramPacket(
@@ -622,6 +629,8 @@ class LanSyncEngine @Inject constructor(
                     )
                     sock.send(packet)
                 }
+            }.onFailure {
+                Log.w(TAG, "UDP beacon error: ${it.message}")
             }
         }
     }
