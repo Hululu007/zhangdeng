@@ -188,14 +188,15 @@ private fun TvVodPlayerContent(
     var nextEpDismissedForIndex by remember { mutableIntStateOf(-1) }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
     var failoverState by remember { mutableStateOf(VodRouteFailoverState(0)) }
+    var crossSourceSearched by remember { mutableStateOf(false) }
     var timeoutJob by remember { mutableStateOf<Job?>(null) }
     var lastBackMs by remember { mutableLongStateOf(0L) }
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    // Auto-hide playback progress HUD after 5 seconds of remote inactivity while playing
+    // Auto-hide playback progress HUD after 4.5 seconds of remote inactivity while playing
     LaunchedEffect(showHud, isPaused, panel, lastInteractionMs) {
         if (showHud && !isPaused && panel == VodOverlayPanel.NONE) {
-            delay(5_000L)
+            delay(4_500L)
             showHud = false
         }
     }
@@ -270,7 +271,30 @@ private fun TvVodPlayerContent(
                     if (nextRoute != null) {
                         val nextEpIdx = eIdx.coerceIn(0, (routes[nextRoute].episodes.size - 1).coerceAtLeast(0))
                         toastMsg = "${r.siteName} 播放失败，已自动切至 ${routes[nextRoute].siteName}"
-                        startPlayback(nextRoute, nextEpIdx, 0L)
+                        startPlayback(nextRoute, nextEpIdx, positionMs)
+                    } else if (!crossSourceSearched && media != null) {
+                        crossSourceSearched = true
+                        toastMsg = "当前源线路不可用，正在自动搜索其他可用影视源..."
+                        scope.launch {
+                            val expanded = runCatching { repo.searchMoreRoutesForMedia(media!!, routes) }.getOrDefault(routes)
+                            val existingKeys = routes.map { "${it.siteKey}|${it.flag}|${it.vodId}" }.toSet()
+                            val added = expanded.filter { nr ->
+                                "${nr.siteKey}|${nr.flag}|${nr.vodId}" !in existingKeys &&
+                                    nr.routeType != com.reel.core.model.RouteType.CLOUD_DRIVE &&
+                                    nr.episodes.isNotEmpty()
+                            }
+                            if (added.isNotEmpty()) {
+                                val newStartIdx = routes.size
+                                routes = routes + added
+                                failoverState = VodRouteFailoverState(routes.size)
+                                val nextEpIdx = eIdx.coerceIn(0, (added.first().episodes.size - 1).coerceAtLeast(0))
+                                toastMsg = "已自动切换至新源：${added.first().siteName}"
+                                startPlayback(newStartIdx, nextEpIdx, positionMs)
+                            } else {
+                                toastMsg = "播放失败（${ReelPlayerController.formatPlaybackError(err)}），按「下键」手动切换线路"
+                                panel = VodOverlayPanel.BOTTOM_EPISODES
+                            }
+                        }
                     } else {
                         toastMsg = "播放失败（${ReelPlayerController.formatPlaybackError(err)}），按「下键」手动切换线路"
                         panel = VodOverlayPanel.BOTTOM_EPISODES
@@ -299,7 +323,28 @@ private fun TvVodPlayerContent(
                     if (nextRoute != null) {
                         val nextEpIdx = eIdx.coerceIn(0, (routes[nextRoute].episodes.size - 1).coerceAtLeast(0))
                         toastMsg = "${r.siteName} 起播超时，已自动切至 ${routes[nextRoute].siteName}"
-                        startPlayback(nextRoute, nextEpIdx, 0L)
+                        startPlayback(nextRoute, nextEpIdx, positionMs)
+                    } else if (!crossSourceSearched && media != null) {
+                        crossSourceSearched = true
+                        toastMsg = "当前源起播超时，正在自动搜索其他可用影视源..."
+                        val expanded = runCatching { repo.searchMoreRoutesForMedia(media!!, routes) }.getOrDefault(routes)
+                        val existingKeys = routes.map { "${it.siteKey}|${it.flag}|${it.vodId}" }.toSet()
+                        val added = expanded.filter { nr ->
+                            "${nr.siteKey}|${nr.flag}|${nr.vodId}" !in existingKeys &&
+                                nr.routeType != com.reel.core.model.RouteType.CLOUD_DRIVE &&
+                                nr.episodes.isNotEmpty()
+                        }
+                        if (added.isNotEmpty()) {
+                            val newStartIdx = routes.size
+                            routes = routes + added
+                            failoverState = VodRouteFailoverState(routes.size)
+                            val nextEpIdx = eIdx.coerceIn(0, (added.first().episodes.size - 1).coerceAtLeast(0))
+                            toastMsg = "已自动切换至新源：${added.first().siteName}"
+                            startPlayback(newStartIdx, nextEpIdx, positionMs)
+                        } else {
+                            toastMsg = "全部线路均超时，按「下键」手动换源"
+                            panel = VodOverlayPanel.BOTTOM_EPISODES
+                        }
                     } else {
                         toastMsg = "全部线路均超时，按「下键」手动换源"
                         panel = VodOverlayPanel.BOTTOM_EPISODES
@@ -327,12 +372,17 @@ private fun TvVodPlayerContent(
         startPlayback(safeRoute, safeEp, resumeMs)
     }
 
-    // Progress poller + outro skip + Netflix next-episode countdown + 5-min OLED burn-in dimmer
+    // Progress poller + reliable HUD auto-hide (Android 5 TV fallback) + outro skip + next-episode countdown + burn-in dimmer
     LaunchedEffect(Unit) {
         while (true) {
             delay(1_000L)
             positionMs = controller.currentPositionMs()
             durationMs = controller.durationMs()
+            if (showHud && !isPaused && panel == VodOverlayPanel.NONE &&
+                System.currentTimeMillis() - lastInteractionMs >= 4_500L
+            ) {
+                showHud = false
+            }
             if (isPaused && pausedSinceMs > 0L && System.currentTimeMillis() - pausedSinceMs >= 5 * 60 * 1000L) {
                 showBurnInDimmer = true
             }
@@ -364,6 +414,19 @@ private fun TvVodPlayerContent(
     LaunchedEffect(panel, isPaused, showBurnInDimmer, routeIndex, episodeIndex) {
         registerKeyHandler { event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@registerKeyHandler false
+            val isPlaybackControlKey = when (event.keyCode) {
+                KeyEvent.KEYCODE_BACK,
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_MENU,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> true
+                else -> false
+            }
+            if (!isPlaybackControlKey) return@registerKeyHandler false
             lastInteractionMs = System.currentTimeMillis()
             if (showBurnInDimmer) {
                 showBurnInDimmer = false
@@ -439,11 +502,14 @@ private fun TvVodPlayerContent(
             factory = { ctx ->
                 PlayerView(ctx).apply {
                     useController = false
+                    controllerAutoShow = false
+                    hideController()
                     this.resizeMode = resizeMode
                     playerViewRef = this
                 }
             },
             update = { view ->
+                view.useController = false
                 view.resizeMode = resizeMode
             },
             modifier = Modifier.fillMaxSize()

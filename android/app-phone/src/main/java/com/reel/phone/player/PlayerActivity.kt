@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -19,6 +22,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -136,6 +140,13 @@ class PlayerActivity : ComponentActivity() {
                     posterUrl = cachedMedia?.posterUrl,
                     backdropUrl = cachedMedia?.backdropUrl,
                     onResolvePlayUrl = { sk, flg, raw -> repository.resolvePlayUrl(sk, flg, raw) },
+                    onSearchMoreRoutes = { existing ->
+                        val m = cachedMedia ?: repository.getMediaById(mediaId) ?: com.reel.core.model.MediaItem(
+                            id = mediaId,
+                            title = title.ifBlank { "未知影片" }
+                        )
+                        repository.searchMoreRoutesForMedia(m, existing)
+                    },
                     onToggleOrientation = {
                         isPortraitMode = !isPortraitMode
                         requestedOrientation = if (isPortraitMode) {
@@ -283,6 +294,7 @@ private fun PlayerScreen(
     posterUrl: String?,
     backdropUrl: String?,
     onResolvePlayUrl: suspend (String, String, String) -> com.reel.core.source.adapter.ResolvedPlayUrl,
+    onSearchMoreRoutes: suspend (List<PlayRoute>) -> List<PlayRoute>,
     onToggleOrientation: () -> Unit,
     onPlaybackSucceeded: suspend (siteKey: String, firstFrameMs: Long) -> Unit,
     onPlaybackFailed: suspend (siteKey: String, reason: String) -> Unit,
@@ -291,6 +303,9 @@ private fun PlayerScreen(
     onSaveProgress: suspend (Long, Long, Int, String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var currentRoutes by remember(routes) { mutableStateOf(routes) }
+    var crossSourceSearched by remember { mutableStateOf(false) }
     var activeUrl by remember { mutableStateOf(initialUrl) }
     var activeSiteKey by remember { mutableStateOf(initialSiteKey) }
     var activeFlag by remember { mutableStateOf(initialFlag) }
@@ -314,23 +329,69 @@ private fun PlayerScreen(
     var dlnaSearching by remember { mutableStateOf(false) }
     var dlnaStatus by remember { mutableStateOf<String?>(null) }
 
+    // Mobile-data guard: prompt before cellular playback with traffic estimate, and auto-pause on Wi-Fi -> Cellular switch
+    var cellularAllowed by remember { mutableStateOf(false) }
+    var cellularPromptMode by remember { mutableStateOf<String?>(null) } // "initial" | "switched" | null
+    var activeNetworkLabel by remember { mutableStateOf(describeCurrentNetwork(context)) }
+    var wasOnWifi by remember { mutableStateOf(isWifiConnected(context)) }
+    var failoverTimeoutJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    DisposableEffect(context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                val onCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                val label = when {
+                    onWifi -> "Wi-Fi"
+                    onCellular -> "移动数据（流量）"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "有线网络"
+                    else -> "其他网络"
+                }
+                scope.launch {
+                    activeNetworkLabel = label
+                    if (wasOnWifi && !onWifi && onCellular && !resolvedStreamUrl.startsWith("file://")) {
+                        controller.exoPlayer?.pause()
+                        isPlaying = false
+                        cellularAllowed = false
+                        cellularPromptMode = "switched"
+                    }
+                    if (onWifi) {
+                        wasOnWifi = true
+                        if (cellularPromptMode == "switched") {
+                            cellularPromptMode = null
+                        }
+                    } else if (onCellular) {
+                        wasOnWifi = false
+                    }
+                }
+            }
+        }
+        runCatching { cm?.registerDefaultNetworkCallback(callback) }
+        onDispose {
+            failoverTimeoutJob?.cancel()
+            runCatching { cm?.unregisterNetworkCallback(callback) }
+        }
+    }
+
     val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
     val skipPolicy = remember { SkipIntroOutroPolicy(introSeconds = 0) }
     var playerInstance by remember { mutableStateOf(controller.exoPlayer) }
 
     fun handleFailureAndAutoSwitch(reason: String, fallbackMsg: String) {
+        failoverTimeoutJob?.cancel()
         val currentSite = activeSiteKey
         if (activeRouteIdx !in failedIndices) failedIndices.add(activeRouteIdx)
         scope.launch { onPlaybackFailed(currentSite, reason) }
 
-        val nextIdx = routes.indices.firstOrNull { idx ->
-            idx !in failedIndices && routes[idx].routeType != com.reel.core.model.RouteType.CLOUD_DRIVE
+        val nextIdx = currentRoutes.indices.firstOrNull { idx ->
+            idx !in failedIndices && currentRoutes[idx].routeType != com.reel.core.model.RouteType.CLOUD_DRIVE
         }
         if (nextIdx != null) {
-            val nextRoute = routes[nextIdx]
+            val nextRoute = currentRoutes[nextIdx]
             val nextEp = nextRoute.episodes.firstOrNull { it.index == activeEpIndex } ?: nextRoute.episodes.firstOrNull()
             if (nextEp != null) {
-                errorMsg = "当前源不可播，已自动切换至 ${nextRoute.siteName}…"
+                errorMsg = "当前线路不可用，已自动切换至 ${nextRoute.siteName}…"
                 activeRouteIdx = nextIdx
                 activeSiteKey = nextRoute.siteKey
                 activeFlag = nextRoute.flag
@@ -340,10 +401,41 @@ private fun PlayerScreen(
                 return
             }
         }
+        if (!crossSourceSearched && title.isNotBlank()) {
+            crossSourceSearched = true
+            errorMsg = "当前源线路不可用，正在自动搜索其他可用影视源…"
+            scope.launch {
+                val expanded = runCatching { onSearchMoreRoutes(currentRoutes) }.getOrDefault(currentRoutes)
+                val existingKeys = currentRoutes.map { "${it.siteKey}|${it.flag}|${it.vodId}" }.toSet()
+                val newlyFound = expanded.filter { r ->
+                    "${r.siteKey}|${r.flag}|${r.vodId}" !in existingKeys &&
+                        r.routeType != com.reel.core.model.RouteType.CLOUD_DRIVE &&
+                        r.episodes.isNotEmpty()
+                }
+                if (newlyFound.isNotEmpty()) {
+                    val startNewIdx = currentRoutes.size
+                    currentRoutes = currentRoutes + newlyFound
+                    val chosen = newlyFound.first()
+                    val ep = chosen.episodes.firstOrNull { it.index == activeEpIndex } ?: chosen.episodes.firstOrNull()
+                    if (ep != null) {
+                        errorMsg = "已自动切换至新源：${chosen.siteName}…"
+                        activeRouteIdx = startNewIdx
+                        activeSiteKey = chosen.siteKey
+                        activeFlag = chosen.flag
+                        activeEpIndex = ep.index
+                        activeEpName = ep.name
+                        activeUrl = ep.playUrl
+                        return@launch
+                    }
+                }
+                errorMsg = fallbackMsg
+            }
+            return
+        }
         errorMsg = fallbackMsg
     }
 
-    LaunchedEffect(activeUrl, activeSiteKey, activeFlag) {
+    LaunchedEffect(activeUrl, activeSiteKey, activeFlag, cellularAllowed) {
         if (activeUrl.isNotBlank()) {
             // Check local offline cached m3u8 first (works without network!)
             val offlinePath = if (activeUrl.startsWith("file://")) {
@@ -357,7 +449,7 @@ private fun PlayerScreen(
                 val req = HeaderExtractor.extract(offlinePath, emptyMap())
                 playerInstance = controller.play(
                     request = req,
-                    startPositionMs = if (activeUrl == initialUrl) startPositionMs else 0L,
+                    startPositionMs = positionMs.takeIf { it > 3_000L } ?: if (activeUrl == initialUrl) startPositionMs else 0L,
                     onReady = {},
                     onError = { err ->
                         errorMsg = "本地缓存播放失败 (${ReelPlayerController.formatPlaybackError(err)})"
@@ -366,8 +458,16 @@ private fun PlayerScreen(
                 isPlaying = true
                 return@LaunchedEffect
             }
+            // Check cellular network before streaming online video
+            if (!cellularAllowed && isCellularOnlyConnected(context)) {
+                activeNetworkLabel = describeCurrentNetwork(context)
+                cellularPromptMode = "initial"
+                isPlaying = false
+                controller.exoPlayer?.pause()
+                return@LaunchedEffect
+            }
             // Appendix §4: never pass cloud-drive share link to ExoPlayer
-            val curRoute = routes.getOrNull(activeRouteIdx)
+            val curRoute = currentRoutes.getOrNull(activeRouteIdx)
             if (curRoute?.routeType == com.reel.core.model.RouteType.CLOUD_DRIVE) {
                 errorMsg = "该线路为${curRoute.cloudDisplayName ?: "网盘"}资源，需在网盘 App 或官网登录后使用"
                 return@LaunchedEffect
@@ -392,13 +492,15 @@ private fun PlayerScreen(
             }
             errorMsg = null
             resolvedStreamUrl = targetUrl
-            val routeHeaders = routes.getOrNull(activeRouteIdx)?.headers.orEmpty() + resolved.headers
+            val routeHeaders = currentRoutes.getOrNull(activeRouteIdx)?.headers.orEmpty() + resolved.headers
             val req = HeaderExtractor.extract(targetUrl, routeHeaders)
             val siteAtLaunch = activeSiteKey
+            val launchResumePos = positionMs.takeIf { it > 3_000L } ?: if (activeUrl == initialUrl) startPositionMs else 0L
             playerInstance = controller.play(
                 request = req,
-                startPositionMs = if (activeUrl == initialUrl) startPositionMs else 0L,
+                startPositionMs = launchResumePos,
                 onReady = { firstFrameMs ->
+                    failoverTimeoutJob?.cancel()
                     scope.launch { onPlaybackSucceeded(siteAtLaunch, firstFrameMs) }
                 },
                 onError = { err ->
@@ -407,6 +509,14 @@ private fun PlayerScreen(
                 }
             )
             isPlaying = true
+            // 10-second first-frame timeout auto-failover if stream hangs in buffering
+            failoverTimeoutJob?.cancel()
+            failoverTimeoutJob = scope.launch {
+                delay(10_000L)
+                if (controller.currentPositionMs() <= launchResumePos + 500L && isPlaying && cellularPromptMode == null) {
+                    handleFailureAndAutoSwitch("timeout_10s", "当前线路加载超时，请切换其他线路")
+                }
+            }
         }
     }
 
@@ -907,7 +1017,7 @@ private fun PlayerScreen(
                     } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (drawerMode == "route") {
-                            itemsIndexed(routes) { idx, r ->
+                            itemsIndexed(currentRoutes) { idx, r ->
                                 val selected = idx == activeRouteIdx
                                 Row(
                                     modifier = Modifier
@@ -936,7 +1046,7 @@ private fun PlayerScreen(
                                 }
                             }
                         } else {
-                            val eps: List<Episode> = routes.getOrNull(activeRouteIdx)?.episodes.orEmpty()
+                            val eps: List<Episode> = currentRoutes.getOrNull(activeRouteIdx)?.episodes.orEmpty()
                             itemsIndexed(eps) { _, ep ->
                                 val selected = ep.index == activeEpIndex
                                 Row(
@@ -963,7 +1073,109 @@ private fun PlayerScreen(
                 }
             }
         }
+
+        // Mobile-data playback warning & Wi-Fi -> Cellular switch pause dialog
+        cellularPromptMode?.let { mode ->
+            val isSwitched = mode == "switched"
+            val remainMs = if (durationMs > 0L) (durationMs - positionMs).coerceAtLeast(0L) else 0L
+            val trafficEstimate = estimateTrafficUsageText(durationMs = durationMs, remainMs = if (isSwitched) remainMs else durationMs)
+            AlertDialog(
+                onDismissRequest = {
+                    if (isSwitched) cellularPromptMode = null else onBack()
+                },
+                containerColor = ReelColors.Ink2,
+                title = {
+                    Text(
+                        text = if (isSwitched) "已切换至移动数据" else "当前正在使用移动数据",
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Bold,
+                        color = ReelColors.Paper
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (isSwitched) {
+                                "当前网络：$activeNetworkLabel（已从 Wi-Fi 断开），已为您自动暂停播放。"
+                            } else {
+                                "当前网络：$activeNetworkLabel（非 Wi-Fi 环境）。"
+                            },
+                            fontSize = 13.sp,
+                            color = ReelColors.BodyText,
+                            lineHeight = 19.sp
+                        )
+                        Text(
+                            text = trafficEstimate,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ReelColors.Lamp,
+                            lineHeight = 19.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        cellularAllowed = true
+                        cellularPromptMode = null
+                        if (isSwitched) {
+                            controller.exoPlayer?.play()
+                            isPlaying = true
+                        }
+                    }) {
+                        Text("继续使用流量播放", color = ReelColors.Lamp, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        cellularPromptMode = null
+                        if (!isSwitched) onBack()
+                    }) {
+                        Text(if (isSwitched) "保持暂停" else "暂不播放", color = ReelColors.Dim)
+                    }
+                }
+            )
+        }
     }
+}
+
+private fun isWifiConnected(context: Context): Boolean {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+    val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+    return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+}
+
+private fun isCellularOnlyConnected(context: Context): Boolean {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+    val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+    return caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+        !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+        !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+}
+
+private fun describeCurrentNetwork(context: Context): String {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return "未知网络"
+    val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "无网络连接"
+    return when {
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动数据（流量）"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "有线网络"
+        else -> "其他网络"
+    }
+}
+
+private fun estimateTrafficUsageText(durationMs: Long, remainMs: Long): String {
+    val effectiveMs = if (remainMs > 0L) remainMs else durationMs
+    if (effectiveMs <= 0L) {
+        return "预计流量消耗：高清 1080P 约 0.9 GB – 1.3 GB / 小时（45 分钟剧集约 700 MB）。"
+    }
+    val minutes = (effectiveMs / 60_000.0).coerceAtLeast(1.0)
+    // Typical 1080p HLS bitrate 1.8~3.0 Mbps -> ~13.5~22.5 MB/min
+    val lowMb = (minutes * 14.0).toInt().coerceAtLeast(10)
+    val highMb = (minutes * 22.0).toInt().coerceAtLeast(lowMb + 10)
+    fun fmt(mb: Int): String = if (mb >= 1024) "%.1f GB".format(mb / 1024.0) else "$mb MB"
+    val minLabel = "${minutes.toInt()} 分钟"
+    return "预计消耗流量（按 $minLabel 高清估算）：约 ${fmt(lowMb)} – ${fmt(highMb)}"
 }
 
 private fun formatTime(ms: Long): String {

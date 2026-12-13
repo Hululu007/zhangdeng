@@ -293,53 +293,18 @@ fun HomeScreen(
                         )
                     } else {
                         // Wide Pad / foldable with only a vertical 2:3 poster:
-                        // Never stretch a low-res vertical poster across a 2560px landscape banner.
-                        // Instead render a warm cinema ambient glow + crisp right-anchored HD poster art.
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .background(
-                                    Brush.radialGradient(
-                                        0.0f to Color(0x33E9B872),
-                                        0.55f to Color(0xFF211A13),
-                                        1.0f to ReelColors.Ink
-                                    )
-                                )
-                        )
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .fillMaxHeight()
-                                .width(320.dp)
-                        ) {
-                            AsyncImage(
-                                model = heroImageRequest,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                alignment = Alignment.TopCenter,
-                                alpha = 0.68f,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            0.0f to ReelColors.Ink,
-                                            0.45f to Color(0x7716130F),
-                                            1.0f to Color(0x1816130F)
-                                        )
-                                    )
-                            )
-                        }
+                        // Use a seamless warm obsidian ambient stage with zero hard vertical seams
+                        // so every Continue Watching card and its title stays crisp and readable.
                         Box(
                             modifier = Modifier
                                 .matchParentSize()
                                 .background(
                                     Brush.verticalGradient(
-                                        0.0f to Color(0x4416130F),
-                                        0.68f to Color(0x6616130F),
-                                        1.0f to ReelColors.Ink
+                                        colorStops = arrayOf(
+                                            0.0f to Color(0xFF231C14),
+                                            0.55f to Color(0xFF1B1611),
+                                            1.0f to ReelColors.Ink
+                                        )
                                     )
                                 )
                         )

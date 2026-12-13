@@ -24,8 +24,8 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.2.8）**：[zhangdeng-v0.2.8-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.8/zhangdeng-v0.2.8-release.apk)（Android 8.0+）
-- **TV 大屏版最新 APK（v0.1.5）**：[zhangdeng-tv-v0.1.5-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.5/zhangdeng-tv-v0.1.5-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
+- **手机 / 平板版最新 APK（v0.2.9）**：[zhangdeng-v0.2.9-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.9/zhangdeng-v0.2.9-release.apk)（Android 8.0+）
+- **TV 大屏版最新 APK（v0.1.6）**：[zhangdeng-tv-v0.1.6-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.6/zhangdeng-tv-v0.1.6-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -58,6 +58,12 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### 手机 / 平板版 v0.2.9 & TV 版 v0.1.6（2026-12-13）
+- **手机端移动数据保护与流量预估**：播放中从 Wi-Fi 切换至移动数据时自动暂停并弹窗提示当前网络；使用移动数据起播时弹窗提示当前网络并按影片时长/高清码率预估流量消耗（MB / GB）。
+- **Pad 首页「继续观看」视觉修复**：消除宽屏无横版剧照时右侧竖版海报的硬切缝及对第 4 张卡片文字的遮挡，改用无缝暖黑琥珀柔光底。
+- **双端播放自动换线 / 跨源切换增强**：补齐手机端 10 秒起播超时自动切换，同片所有线路均不可用时自动跨站搜索其他可用影视源并保留当前播放进度无缝续播。
+- **修复 Android 5 电视（海信等）底部进度条不自动隐藏**：过滤未知/系统干扰按键、显式关闭 Media3 内置控制器，并在 1 秒轮询器中强制执行 4.5 秒无操作自动隐藏。
 
 ### 手机 / 平板版 v0.2.8 & TV 版 v0.1.5（2026-12-12）
 - **修复 `v0.2.7` / `tv-v0.1.4` 启动闪退**：为 `:core:data` 补齐 `kotlin.serialization` 编译插件以生成多端同步协议序列化器，并为局域网同步协程补充全局异常保护，彻底杜绝同步异常导致主进程闪退。
@@ -125,5 +131,5 @@ cd android
 ./gradlew :app-tv:assembleRelease
 ```
 输出 APK 分别位于：
-- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.8-release.apk`
-- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.5-release.apk`
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.9-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.6-release.apk`
