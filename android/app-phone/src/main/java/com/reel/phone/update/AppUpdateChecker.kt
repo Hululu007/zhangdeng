@@ -139,19 +139,19 @@ class AppUpdateChecker @Inject constructor(
 
             if (!apkFile.exists() || apkFile.length() < 500_000L) {
                 val downloadClient = okHttpClient.newBuilder()
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(45, TimeUnit.SECONDS)
+                    .connectTimeout(8, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS)
                     .followRedirects(true)
                     .followSslRedirects(true)
                     .build()
 
                 val candidateUrls = buildList {
-                    add(info.downloadUrl)
                     if (info.downloadUrl.startsWith("https://github.com/")) {
-                        add("https://ghfast.top/${info.downloadUrl}")
-                        add("https://gh-proxy.com/${info.downloadUrl}")
                         add("https://gh-proxy.org/${info.downloadUrl}")
+                        add("https://gh-proxy.com/${info.downloadUrl}")
+                        add("https://ghfast.top/${info.downloadUrl}")
                     }
+                    add(info.downloadUrl)
                 }
 
                 var lastError: Throwable? = null
@@ -172,11 +172,15 @@ class AppUpdateChecker @Inject constructor(
                                     val buf = ByteArray(16 * 1024)
                                     var downloaded = 0L
                                     var lastPct = -1
+                                    val startedAt = System.currentTimeMillis()
                                     while (true) {
                                         val n = input.read(buf)
                                         if (n <= 0) break
                                         out.write(buf, 0, n)
                                         downloaded += n
+                                        if (downloaded < 100_000L && System.currentTimeMillis() - startedAt > 10_000L) {
+                                            error("当前下载通道过慢，切换镜像")
+                                        }
                                         if (total > 0L) {
                                             val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
                                             if (pct != lastPct) {

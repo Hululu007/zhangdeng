@@ -165,11 +165,7 @@ fun ReelNavHost() {
                 enterTransition = {
                     val isTabSwitch = initialState.destination.route in topRoutes && targetState.destination.route in topRoutes
                     if (isTabSwitch) {
-                        fadeIn(tween(LamplitMotion.TAB_CROSSFADE_MS, easing = LamplitMotion.CinemaEasing)) +
-                            scaleIn(
-                                initialScale = 0.985f,
-                                animationSpec = tween(LamplitMotion.TAB_CROSSFADE_MS, easing = LamplitMotion.CinemaEasing)
-                            )
+                        fadeIn(tween(150, easing = LamplitMotion.CinemaEasing))
                     } else {
                         slideInHorizontally(
                             animationSpec = tween(LamplitMotion.SCREEN_PUSH_MS, easing = LamplitMotion.CinemaEasing),
@@ -180,7 +176,7 @@ fun ReelNavHost() {
                 exitTransition = {
                     val isTabSwitch = initialState.destination.route in topRoutes && targetState.destination.route in topRoutes
                     if (isTabSwitch) {
-                        fadeOut(tween(140, easing = LamplitMotion.ExitEasing))
+                        fadeOut(tween(110, easing = LamplitMotion.ExitEasing))
                     } else {
                         scaleOut(
                             targetScale = 0.965f,
@@ -189,16 +185,26 @@ fun ReelNavHost() {
                     }
                 },
                 popEnterTransition = {
-                    scaleIn(
-                        initialScale = 0.965f,
-                        animationSpec = tween(LamplitMotion.SCREEN_POP_MS, easing = LamplitMotion.CinemaEasing)
-                    ) + fadeIn(tween(LamplitMotion.SCREEN_POP_MS, easing = LamplitMotion.CinemaEasing))
+                    val isTabSwitch = initialState.destination.route in topRoutes && targetState.destination.route in topRoutes
+                    if (isTabSwitch) {
+                        fadeIn(tween(150, easing = LamplitMotion.CinemaEasing))
+                    } else {
+                        scaleIn(
+                            initialScale = 0.965f,
+                            animationSpec = tween(LamplitMotion.SCREEN_POP_MS, easing = LamplitMotion.CinemaEasing)
+                        ) + fadeIn(tween(LamplitMotion.SCREEN_POP_MS, easing = LamplitMotion.CinemaEasing))
+                    }
                 },
                 popExitTransition = {
-                    slideOutHorizontally(
-                        animationSpec = tween(LamplitMotion.SCREEN_POP_MS, easing = LamplitMotion.CinemaEasing),
-                        targetOffsetX = { it / 4 }
-                    ) + fadeOut(tween(180, easing = LamplitMotion.ExitEasing))
+                    val isTabSwitch = initialState.destination.route in topRoutes && targetState.destination.route in topRoutes
+                    if (isTabSwitch) {
+                        fadeOut(tween(110, easing = LamplitMotion.ExitEasing))
+                    } else {
+                        slideOutHorizontally(
+                            animationSpec = tween(LamplitMotion.SCREEN_POP_MS, easing = LamplitMotion.CinemaEasing),
+                            targetOffsetX = { it / 4 }
+                        ) + fadeOut(tween(180, easing = LamplitMotion.ExitEasing))
+                    }
                 }
             ) {
                 composable(TopTab.HOME.route) {

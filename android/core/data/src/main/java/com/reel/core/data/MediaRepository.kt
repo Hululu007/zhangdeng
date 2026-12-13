@@ -301,7 +301,7 @@ class MediaRepository @Inject constructor(
         return totalMerged
     }
 
-    fun observeAggregatedLibrary(category: String? = null, limit: Int = 300): Flow<List<MediaItem>> {
+    fun observeAggregatedLibrary(category: String? = null, limit: Int = 2000): Flow<List<MediaItem>> {
         val source = when {
             category.isNullOrBlank() || category == "全部" -> aggregatedHomeDao.observeAggregatedLibrary(limit)
             category == "动漫" -> aggregatedHomeDao.observeByContentKind(ContentKind.ANIME.name, limit)
@@ -1023,10 +1023,10 @@ class MediaRepository @Inject constructor(
 
     fun observeHomeSections(): Flow<HomeSections> {
         val categoriesFlow = combine(
-            aggregatedHomeDao.observeByCategory("国产剧", 15),
-            aggregatedHomeDao.observeByCategory("国产电影", 15),
-            aggregatedHomeDao.observeByCategory("综艺", 15),
-            aggregatedHomeDao.observeByCategory("海外影视", 15)
+            aggregatedHomeDao.observeByCategory("国产剧", 60),
+            aggregatedHomeDao.observeByCategory("国产电影", 60),
+            aggregatedHomeDao.observeByCategory("综艺", 60),
+            aggregatedHomeDao.observeByCategory("海外影视", 60)
         ) { drama, movie, variety, overseas ->
             listOf(
                 "国产剧" to drama,
@@ -1044,21 +1044,21 @@ class MediaRepository @Inject constructor(
             }
         }
         val extraShelvesFlow = combine(
-            aggregatedHomeDao.observeByContentKind(ContentKind.ANIME.name, 30),
-            aggregatedHomeDao.observeShortDramas(30)
+            aggregatedHomeDao.observeByContentKind(ContentKind.ANIME.name, 60),
+            aggregatedHomeDao.observeShortDramas(60)
         ) { anime, shorts -> anime to shorts }
         val trendingFlow = combine(
             trendingDao.observeActiveSnapshot(),
-            trendingDao.observeActiveMatchedRecords(TrendingKind.TV.name, com.reel.core.data.trending.TrendingMergePolicy.SUBLIST_DISPLAY_LIMIT),
-            trendingDao.observeActiveMatchedRecords(TrendingKind.MOVIE.name, com.reel.core.data.trending.TrendingMergePolicy.SUBLIST_DISPLAY_LIMIT),
-            trendingDao.observeActiveMatchedRecords(TrendingKind.ANIME.name, com.reel.core.data.trending.TrendingMergePolicy.SUBLIST_DISPLAY_LIMIT),
-            trendingDao.observeActiveMatchedRecords(TrendingKind.KIDS.name, com.reel.core.data.trending.TrendingMergePolicy.SUBLIST_DISPLAY_LIMIT)
+            trendingDao.observeActiveMatchedRecords(TrendingKind.TV.name, 40),
+            trendingDao.observeActiveMatchedRecords(TrendingKind.MOVIE.name, 40),
+            trendingDao.observeActiveMatchedRecords(TrendingKind.ANIME.name, 40),
+            trendingDao.observeActiveMatchedRecords(TrendingKind.KIDS.name, 40)
         ) { snap, tvRecs, movieRecs, animeRecs, kidsRecs ->
             listOf(snap, tvRecs, movieRecs, animeRecs, kidsRecs)
         }
         val baseHomeFlow = combine(
             observeSourceConfigs(),
-            aggregatedHomeDao.observeHotList(100),
+            aggregatedHomeDao.observeHotList(200),
             categoriesFlow,
             extraShelvesFlow,
             aggregatedHomeDao.observeContentKindCounts()
@@ -1233,11 +1233,11 @@ class MediaRepository @Inject constructor(
                 runCatching {
                     homeAggregator.aggregateFromSites(
                         cmsSites,
-                        perSiteTimeoutMs = 4_500L,
-                        pagesPerSite = 2,
-                        overallTimeoutMs = 6_000L,
-                        maxItemsPerSite = 50,
-                        maxCategoriesPerSite = 4,
+                        perSiteTimeoutMs = 6_000L,
+                        pagesPerSite = 4,
+                        overallTimeoutMs = 12_000L,
+                        maxItemsPerSite = 120,
+                        maxCategoriesPerSite = 6,
                         maxConcurrency = 12
                     )
                 }
@@ -1245,9 +1245,10 @@ class MediaRepository @Inject constructor(
                     runCatching {
                         homeAggregator.aggregateFromSites(
                             type3Sites,
-                            perSiteTimeoutMs = 5_000L,
-                            pagesPerSite = 1,
-                            overallTimeoutMs = 7_000L,
+                            perSiteTimeoutMs = 6_000L,
+                            pagesPerSite = 2,
+                            overallTimeoutMs = 12_000L,
+                            maxItemsPerSite = 80,
                             maxConcurrency = 8
                         )
                     }

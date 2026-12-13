@@ -3,8 +3,13 @@ package com.reel.phone.ui.me
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,8 +28,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,7 +46,9 @@ import com.reel.core.data.MediaRepository
 import com.reel.core.database.prefs.ReelPreferences
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.phone.BuildConfig
+import com.reel.phone.ui.motion.LamplitMotion
 import com.reel.phone.ui.motion.lamplitPressable
+import com.reel.phone.ui.motion.lamplitStaggeredEntrance
 import com.reel.phone.update.AppUpdateChecker
 import com.reel.phone.update.AppUpdateInfo
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -273,7 +283,8 @@ fun SettingsScreen(
                         icon = Icons.Default.Tune,
                         title = "影视源设置",
                         detail = state.activeConfigName,
-                        onClick = { onOpenSources(0) }
+                        onClick = { onOpenSources(0) },
+                        modifier = Modifier.lamplitStaggeredEntrance(0)
                     )
                 }
                 item {
@@ -281,7 +292,8 @@ fun SettingsScreen(
                         icon = Icons.Default.Sync,
                         title = "多端同步",
                         detail = "局域网同步与备份",
-                        onClick = onOpenFamilySync
+                        onClick = onOpenFamilySync,
+                        modifier = Modifier.lamplitStaggeredEntrance(1)
                     )
                 }
                 item {
@@ -289,7 +301,8 @@ fun SettingsScreen(
                         icon = Icons.Default.Tv,
                         title = "连接掌灯 TV",
                         detail = "扫码配置与同步源",
-                        onClick = onOpenTvRemote
+                        onClick = onOpenTvRemote,
+                        modifier = Modifier.lamplitStaggeredEntrance(2)
                     )
                 }
                 item {
@@ -297,7 +310,8 @@ fun SettingsScreen(
                         icon = Icons.Default.Public,
                         title = "TMDB 设置",
                         detail = if (state.tmdbConfigured) "已设置" else "未设置",
-                        onClick = { onOpenSources(1) }
+                        onClick = { onOpenSources(1) },
+                        modifier = Modifier.lamplitStaggeredEntrance(3)
                     )
                 }
                 item {
@@ -305,7 +319,8 @@ fun SettingsScreen(
                         icon = Icons.Default.ViewAgenda,
                         title = "首页板块设置",
                         detail = "已开启 ${state.enabledHomeSectionCount} 个",
-                        onClick = onOpenHomeSections
+                        onClick = onOpenHomeSections,
+                        modifier = Modifier.lamplitStaggeredEntrance(4)
                     )
                 }
                 item {
@@ -314,7 +329,8 @@ fun SettingsScreen(
                         title = "多线程分片预取",
                         subtitle = "晚高峰并发预拉视频分片，遇限流自动降级",
                         checked = state.vodPrefetchEnabled,
-                        onToggle = { viewModel.toggleVodPrefetch() }
+                        onToggle = { viewModel.toggleVodPrefetch() },
+                        modifier = Modifier.lamplitStaggeredEntrance(5)
                     )
                 }
                 item {
@@ -322,7 +338,8 @@ fun SettingsScreen(
                         icon = Icons.Default.CleaningServices,
                         title = "清理缓存",
                         detail = state.cacheSizeText,
-                        onClick = { confirmClearCache = true }
+                        onClick = { confirmClearCache = true },
+                        modifier = Modifier.lamplitStaggeredEntrance(6)
                     )
                 }
                 item {
@@ -333,7 +350,8 @@ fun SettingsScreen(
                         onClick = {
                             viewModel.resetUpdateStatus()
                             showAboutDialog = true
-                        }
+                        },
+                        modifier = Modifier.lamplitStaggeredEntrance(7)
                     )
                 }
             }
@@ -469,15 +487,40 @@ private fun SettingsRowCard(
     icon: ImageVector,
     title: String,
     detail: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.975f else 1f,
+        animationSpec = LamplitMotion.TactileSpring,
+        label = "settings_row_scale"
+    )
+    val chevronShiftPx by animateFloatAsState(
+        targetValue = if (isPressed) 8f else 0f,
+        animationSpec = LamplitMotion.TactileSpring,
+        label = "settings_chevron_shift"
+    )
     Surface(
         color = ReelColors.Ink2,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, ReelColors.Line),
-        modifier = Modifier
+        border = BorderStroke(1.dp, if (isPressed) ReelColors.Lamp.copy(alpha = 0.45f) else ReelColors.Line),
+        modifier = modifier
             .fillMaxWidth()
-            .lamplitPressable(scaleDown = 0.98f, onClick = onClick)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 15.dp),
@@ -494,7 +537,14 @@ private fun SettingsRowCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 140.dp)
             )
-            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = ReelColors.Faint, modifier = Modifier.size(18.dp))
+            Icon(
+                Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = if (isPressed) ReelColors.Lamp else ReelColors.Faint,
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer { translationX = chevronShiftPx }
+            )
         }
     }
 }
@@ -505,14 +555,16 @@ private fun SettingsSwitchCard(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Surface(
-        onClick = onToggle,
         color = ReelColors.Ink2,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, ReelColors.Line),
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .lamplitPressable(scaleDown = 0.98f, hapticOnClick = true, onClick = onToggle)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),

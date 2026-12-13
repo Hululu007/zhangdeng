@@ -3,6 +3,12 @@ package com.reel.phone.ui.me
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -40,6 +47,7 @@ import com.reel.core.data.sync.LanSyncUiState
 import com.reel.core.data.sync.SyncDeviceType
 import com.reel.core.data.sync.SyncPeer
 import com.reel.core.designsystem.theme.ReelColors
+import com.reel.phone.ui.motion.lamplitStaggeredEntrance
 import com.reel.phone.ui.sources.PortraitCaptureActivity
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -254,8 +262,24 @@ fun FamilySyncScreen(
                     color = ReelColors.Paper,
                     modifier = Modifier.weight(1f)
                 )
+                val syncSpin = if (state.isSyncing) {
+                    val inf = rememberInfiniteTransition(label = "sync_refresh_spin")
+                    inf.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Restart),
+                        label = "sync_refresh_angle"
+                    ).value
+                } else {
+                    0f
+                }
                 IconButton(onClick = viewModel::refreshDiscovery) {
-                    Icon(Icons.Default.Refresh, contentDescription = "刷新局域网设备", tint = ReelColors.Lamp)
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = "刷新局域网设备",
+                        tint = ReelColors.Lamp,
+                        modifier = Modifier.graphicsLayer { rotationZ = syncSpin }
+                    )
                 }
             }
 
@@ -274,6 +298,7 @@ fun FamilySyncScreen(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .lamplitStaggeredEntrance(0)
                             .border(1.dp, ReelColors.Line, RoundedCornerShape(14.dp))
                     ) {
                         Column(
@@ -476,7 +501,8 @@ fun FamilySyncScreen(
                                 peer = selfPeer,
                                 trusted = true,
                                 isSelf = true,
-                                isOnline = true
+                                isOnline = true,
+                                modifier = Modifier.animateItem().lamplitStaggeredEntrance(1)
                             )
                         }
                     }
@@ -485,7 +511,8 @@ fun FamilySyncScreen(
                             peer = peer,
                             trusted = true,
                             isSelf = false,
-                            isOnline = peer.deviceId in onlineIds
+                            isOnline = peer.deviceId in onlineIds,
+                            modifier = Modifier.animateItem()
                         )
                     }
                 }
@@ -662,7 +689,8 @@ private fun PeerRowCard(
     peer: SyncPeer,
     trusted: Boolean,
     isSelf: Boolean = false,
-    isOnline: Boolean = true
+    isOnline: Boolean = true,
+    modifier: Modifier = Modifier
 ) {
     val icon = when (peer.deviceType) {
         SyncDeviceType.TV -> Icons.Default.Tv
@@ -676,7 +704,7 @@ private fun PeerRowCard(
     Surface(
         color = ReelColors.Ink2,
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),

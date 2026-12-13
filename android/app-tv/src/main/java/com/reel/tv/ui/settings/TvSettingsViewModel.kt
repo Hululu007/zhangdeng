@@ -89,6 +89,22 @@ class TvSettingsViewModel @Inject constructor(
         statusFlow.value = "已退出家庭同步组"
     }
 
+    fun joinFamilyGroup(familyId: String, secret: String) = viewModelScope.launch {
+        statusFlow.value = "正在加入家庭组并同步..."
+        lanSyncEngine.joinFamily(familyId, secret)
+            .onSuccess { summary ->
+                familyQrPayloadFlow.value = null
+                statusFlow.value = if (summary.totalChanges > 0) {
+                    "已加入家庭组 ${familyId.trim()}，同步 ${summary.totalChanges} 项数据"
+                } else {
+                    "已加入家庭组 ${familyId.trim()}"
+                }
+            }
+            .onFailure { err ->
+                statusFlow.value = "加入失败：${err.message ?: "请检查家庭码与密钥"}"
+            }
+    }
+
     private val statusFlow = MutableStateFlow("")
     private val updateFlow = MutableStateFlow<TvReleaseInfo?>(null)
     private val progressFlow = MutableStateFlow<Int?>(null)

@@ -259,7 +259,7 @@ fun DetailScreen(
                                     }
                                 }
                                 if (hist != null && hist.positionMs > 0L) {
-                                    val epText = hist.episodeName.takeIf(String::isNotBlank)?.let { "$it · " }.orEmpty()
+                                    val epText = hist.formattedEpisodeLabel().takeIf(String::isNotBlank)?.let { "$it · " }.orEmpty()
                                     val remText = hist.remainingText().ifBlank { "将从上次位置续播" }
                                     Text(
                                         text = "续播：$epText$remText",

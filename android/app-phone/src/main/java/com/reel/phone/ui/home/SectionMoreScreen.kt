@@ -46,7 +46,7 @@ class SectionMoreViewModel @Inject constructor(
     fun bind(sectionKey: String) {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            repository.observeSectionCards(sectionKey, limit = 200).collect { list ->
+            repository.observeSectionCards(sectionKey, limit = 1000).collect { list ->
                 _items.value = list
             }
         }
@@ -121,7 +121,8 @@ fun SectionMoreScreen(
                         cloudBadge = f.isCloudOnly,
                         referer = f.posterReferer,
                         width = 112.dp,
-                        onClick = { onOpenFilm(f.id) }
+                        onClick = { onOpenFilm(f.id) },
+                        modifier = Modifier.animateItem()
                     )
                 }
             }

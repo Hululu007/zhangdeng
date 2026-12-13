@@ -1,5 +1,6 @@
 package com.reel.phone.ui.motion
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -8,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -15,6 +17,8 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Lamplit Cinema Motion System — calm, weighted, GPU-only motion tokens & tactile modifiers.
@@ -91,4 +95,31 @@ fun Modifier.lamplitPressable(
                 onClick()
             }
         )
+}
+
+/**
+ * Subtle staggered cinema entrance (upward glide + fade-in) for list/settings items.
+ * GPU-only via `graphicsLayer`; runs once on entry and caps delay so long lists stay snappy.
+ */
+fun Modifier.lamplitStaggeredEntrance(
+    index: Int,
+    offsetPx: Float = 26f,
+    stepDelayMs: Long = 28L
+): Modifier = composed {
+    val alphaAnim = remember { Animatable(0f) }
+    val translateAnim = remember { Animatable(offsetPx) }
+    LaunchedEffect(Unit) {
+        val wait = (index.coerceIn(0, 7)) * stepDelayMs
+        if (wait > 0L) delay(wait)
+        launch {
+            alphaAnim.animateTo(1f, tween(220, easing = LamplitMotion.CinemaEasing))
+        }
+        launch {
+            translateAnim.animateTo(0f, tween(260, easing = LamplitMotion.CinemaEasing))
+        }
+    }
+    this.graphicsLayer {
+        alpha = alphaAnim.value
+        translationY = translateAnim.value
+    }
 }

@@ -27,7 +27,7 @@ class TvLibraryViewModel @Inject constructor(
         .flatMapLatest { cat ->
             repo.observeAggregatedLibrary(
                 category = if (cat == "全部") null else cat,
-                limit = 240
+                limit = 1000
             )
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())

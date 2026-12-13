@@ -180,7 +180,7 @@ fun MeCollectionScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val sub = when {
-                                prog != null && prog.episodeName.isNotBlank() -> "看到 ${prog.episodeName}"
+                                prog != null && prog.formattedEpisodeLabel().isNotBlank() -> "看到 ${prog.formattedEpisodeLabel()}"
                                 prog != null && prog.positionMs > 0L -> prog.remainingText().ifBlank { "可续播" }
                                 else -> show.latestRemarks.ifBlank { show.lastKnownRemarks }.ifBlank { show.year?.toString().orEmpty() }
                             }
@@ -206,7 +206,7 @@ fun MeCollectionScreen(
                                 PosterImage(
                                     url = h.posterUrl ?: h.backdropUrl,
                                     contentDescription = h.title,
-                                    badge = h.episodeName.takeIf(String::isNotBlank),
+                                    badge = h.formattedEpisodeLabel().takeIf(String::isNotBlank),
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Box(

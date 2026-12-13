@@ -220,7 +220,7 @@ fun MeScreen(
                                 Spacer(Modifier.height(6.dp))
                                 Text(show.title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 val sub = when {
-                                    prog != null && prog.episodeName.isNotBlank() -> "看到 ${prog.episodeName}"
+                                    prog != null && prog.formattedEpisodeLabel().isNotBlank() -> "看到 ${prog.formattedEpisodeLabel()}"
                                     prog != null && prog.positionMs > 0L -> prog.remainingText().ifBlank { "可续播" }
                                     else -> show.latestRemarks.ifBlank { show.lastKnownRemarks }.ifBlank { show.year?.toString().orEmpty() }
                                 }
@@ -307,7 +307,7 @@ fun MeScreen(
                                     PosterImage(
                                         url = h.posterUrl ?: h.backdropUrl,
                                         contentDescription = h.title,
-                                        badge = h.episodeName.takeIf(String::isNotBlank),
+                                        badge = h.formattedEpisodeLabel().takeIf(String::isNotBlank),
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     Box(

@@ -20,6 +20,13 @@ data class WatchHistory(
     fun progressFraction(): Float =
         if (durationMs <= 0L) 0f else (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
 
+    fun formattedEpisodeLabel(): String {
+        val raw = episodeName.trim()
+        if (raw.isBlank()) return ""
+        if (raw.all { it.isDigit() }) return "第${raw}集"
+        return raw
+    }
+
     fun remainingText(): String {
         if (durationMs <= 0L) return ""
         val remainMin = ((durationMs - positionMs).coerceAtLeast(0L) / 60_000L).toInt()

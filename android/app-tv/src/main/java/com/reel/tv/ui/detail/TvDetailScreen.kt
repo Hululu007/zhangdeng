@@ -266,7 +266,7 @@ fun TvDetailScreen(
                         // Primary action bar: Play -> 2-step Route Picker -> Follow -> Watched
                         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             val playLabel = if (state.watchHistory != null) {
-                                "▶ 继续 ${state.watchHistory!!.episodeName}".trim()
+                                "▶ 继续 ${state.watchHistory!!.formattedEpisodeLabel()}".trim()
                             } else {
                                 "▶ 立即播放"
                             }

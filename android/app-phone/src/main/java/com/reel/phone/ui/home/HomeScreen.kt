@@ -65,6 +65,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class HomeUiState(
+    val sectionsLoaded: Boolean = false,
     val refreshing: Boolean = false,
     val pendingRecheckCount: Int = 0,
     val cooldownSiteCount: Int = 0,
@@ -106,7 +107,7 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch {
             repository.observeHomeSections().collect { sections ->
                 val prevConfigId = _state.value.sections.activeConfigId
-                _state.update { it.copy(sections = sections) }
+                _state.update { it.copy(sectionsLoaded = true, sections = sections) }
                 if (sections.hasSource && sections.activeConfigId != null && sections.activeConfigId != prevConfigId) {
                     refreshInBackground(manualRefresh = prevConfigId != null)
                 }
@@ -179,6 +180,12 @@ fun HomeScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Avoid 1-frame flash of empty Import Guide before Room emits initial state
+    if (!state.sectionsLoaded) {
+        Box(modifier = Modifier.fillMaxSize().background(ReelColors.Ink))
+        return
     }
 
     // Cold start with no sources imported: show Import Guide ONLY, never fill with TMDB (Appendix §5)
@@ -425,8 +432,9 @@ fun HomeScreen(
                                     }
                                     Spacer(Modifier.height(8.dp))
                                     Text(h.title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = ReelColors.Paper, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val epLabel = h.formattedEpisodeLabel()
                                     val sub = buildString {
-                                        if (h.episodeName.isNotBlank()) append("${h.episodeName}，")
+                                        if (epLabel.isNotBlank()) append("${epLabel}，")
                                         append(h.remainingText())
                                     }
                                     Text(sub, fontSize = 12.sp, color = ReelColors.Dim, maxLines = 1)

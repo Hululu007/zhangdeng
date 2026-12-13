@@ -686,7 +686,7 @@ private fun TvContinueWatchingCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val ep = listOf(history.episodeName, history.remainingText())
+                    val ep = listOf(history.formattedEpisodeLabel(), history.remainingText())
                         .filter(String::isNotBlank)
                         .joinToString(" · ")
                     if (ep.isNotBlank()) {

@@ -28,6 +28,8 @@ import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Speaker
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -102,6 +104,7 @@ fun TvSettingsScreen(
     val activityContext = LocalContext.current
     var selectedCategory by remember { mutableStateOf(SettingsCategory.SOURCES) }
     var showLanDialog by remember { mutableStateOf(false) }
+    var showJoinFamilyDialog by remember { mutableStateOf(false) }
     val categoryRequesters = remember { SettingsCategory.entries.associateWith { FocusRequester() } }
     val rightPaneFirstRequester = remember { FocusRequester() }
     val defaultLiveFocusRequester = remember { FocusRequester() }
@@ -380,12 +383,27 @@ fun TvSettingsScreen(
                                 "同 Wi-Fi 下与手机/Pad 自动同步观看进度、追剧、影视源与首页板块，并支持手机一键接力到电视播放"
                             }
                             ActionSettingRow(
-                                title = if (syncState.familyId.isNotBlank()) "家庭同步二维码（手机扫码入组）" else "开启家庭多端同步",
+                                title = if (syncState.familyId.isNotBlank()) "家庭同步二维码（手机扫码入组）" else "创建新家庭同步组",
                                 description = syncDesc,
                                 buttonText = if (syncState.familyId.isNotBlank()) "显示二维码" else "生成家庭码",
                                 primary = syncState.familyId.isBlank(),
                                 buttonModifier = Modifier.focusRequester(rightPaneFirstRequester),
                                 onClick = viewModel::openFamilySyncQr
+                            )
+                        }
+                        item {
+                            val nearbyCount = syncState.nearbyPeers.count { it.familyId.isNotBlank() && it.familyId != syncState.familyId }
+                            val joinDesc = if (nearbyCount > 0) {
+                                "已发现附近 $nearbyCount 个已有家庭组！输入手机/Pad 端显示的 6 位家庭码与密钥即可加入"
+                            } else {
+                                "输入手机或 Pad 端「多端同步」页面显示的 6 位家庭码与密钥，将本台电视加入已有家庭组"
+                            }
+                            ActionSettingRow(
+                                title = "加入已有家庭组",
+                                description = joinDesc,
+                                buttonText = "输入家庭码",
+                                primary = syncState.familyId.isBlank() && nearbyCount > 0,
+                                onClick = { showJoinFamilyDialog = true }
                             )
                         }
                         if (syncState.familyId.isNotBlank()) {
@@ -567,6 +585,105 @@ fun TvSettingsScreen(
                     primary = true,
                     onClick = viewModel::dismissFamilySyncQr
                 )
+            }
+        }
+    }
+
+    if (showJoinFamilyDialog) {
+        var fidInput by remember { mutableStateOf("") }
+        var secInput by remember { mutableStateOf("") }
+        val discoveredGroups = remember(syncState.nearbyPeers, syncState.familyId) {
+            syncState.nearbyPeers
+                .filter { it.familyId.isNotBlank() && it.familyId != syncState.familyId }
+                .distinctBy { it.familyId }
+        }
+        Dialog(onDismissRequest = { showJoinFamilyDialog = false }) {
+            Column(
+                modifier = Modifier
+                    .width(540.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(ReelColors.Ink2)
+                    .border(2.dp, ReelColors.Lamp.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                    .padding(28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "加入已有家庭同步组",
+                    color = ReelColors.Paper,
+                    fontFamily = TvFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 24.sp
+                )
+                Text(
+                    text = "请在手机或 Pad 端打开「设置 → 多端同步」，查看 6 位家庭码与密钥并填入下方：",
+                    color = ReelColors.BodyText,
+                    fontFamily = TvFontFamily,
+                    fontSize = 15.sp
+                )
+                if (discoveredGroups.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "局域网已发现的家庭组（点击快速填入家庭码）：",
+                            color = ReelColors.Lamp,
+                            fontFamily = TvFontFamily,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        discoveredGroups.take(3).forEach { peer ->
+                            TvActionButton(
+                                text = "家庭码 ${peer.familyId}（${peer.deviceName}）",
+                                onClick = { fidInput = peer.familyId }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = fidInput,
+                    onValueChange = { fidInput = it.trim() },
+                    label = { Text("6 位家庭码", color = ReelColors.Dim) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = ReelColors.Paper,
+                        unfocusedTextColor = ReelColors.Paper,
+                        focusedBorderColor = ReelColors.Lamp,
+                        unfocusedBorderColor = ReelColors.Line,
+                        cursorColor = ReelColors.Lamp
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = secInput,
+                    onValueChange = { secInput = it.trim() },
+                    label = { Text("家庭密钥（区分大小写）", color = ReelColors.Dim) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = ReelColors.Paper,
+                        unfocusedTextColor = ReelColors.Paper,
+                        focusedBorderColor = ReelColors.Lamp,
+                        unfocusedBorderColor = ReelColors.Line,
+                        cursorColor = ReelColors.Lamp
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
+                ) {
+                    TvActionButton(
+                        text = "取消",
+                        onClick = { showJoinFamilyDialog = false }
+                    )
+                    TvActionButton(
+                        text = "确认加入",
+                        primary = true,
+                        onClick = {
+                            if (fidInput.isNotBlank() && secInput.isNotBlank()) {
+                                viewModel.joinFamilyGroup(fidInput, secInput)
+                                showJoinFamilyDialog = false
+                            }
+                        }
+                    )
+                }
             }
         }
     }

@@ -166,7 +166,7 @@ fun TvFollowsScreen(
                                             .padding(14.dp)
                                     ) {
                                         Text(h.title, color = ReelColors.Paper, fontFamily = TvFontFamily, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${h.episodeName} · ${h.remainingText()}".trim(' ', '·'), color = ReelColors.Dim, fontFamily = TvFontFamily, fontSize = 18.sp, maxLines = 1)
+                                        Text("${h.formattedEpisodeLabel()} · ${h.remainingText()}".trim(' ', '·'), color = ReelColors.Dim, fontFamily = TvFontFamily, fontSize = 18.sp, maxLines = 1)
                                     }
                                 }
                             }

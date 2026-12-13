@@ -65,7 +65,7 @@ class LibraryViewModel @Inject constructor(
     val state: StateFlow<LibraryUiState> = combine(
         repository.observeSourceConfigs(),
         _selectedCategory,
-        _selectedCategory.flatMapLatest { cat -> repository.observeAggregatedLibrary(cat, limit = 300) },
+        _selectedCategory.flatMapLatest { cat -> repository.observeAggregatedLibrary(cat, limit = 2000) },
         _refreshing
     ) { cfgs, activeCat, items, refreshing ->
         LibraryUiState(

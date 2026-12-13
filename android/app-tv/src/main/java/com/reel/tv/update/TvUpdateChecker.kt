@@ -110,19 +110,20 @@ object TvUpdateChecker {
 
             if (!apkFile.exists() || apkFile.length() < 1_000_000L) {
                 val downloadClient = client.newBuilder()
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(60, TimeUnit.SECONDS)
+                    .connectTimeout(8, TimeUnit.SECONDS)
+                    .readTimeout(15, TimeUnit.SECONDS)
                     .followRedirects(true)
                     .followSslRedirects(true)
                     .build()
 
+                // Prefer fast domestic GitHub mirrors first so TV boxes in mainland China don't hang 60s+ on github.com
                 val candidateUrls = buildList {
-                    add(release.downloadUrl)
                     if (release.downloadUrl.startsWith("https://github.com/")) {
-                        add("https://ghfast.top/${release.downloadUrl}")
-                        add("https://gh-proxy.com/${release.downloadUrl}")
                         add("https://gh-proxy.org/${release.downloadUrl}")
+                        add("https://gh-proxy.com/${release.downloadUrl}")
+                        add("https://ghfast.top/${release.downloadUrl}")
                     }
+                    add(release.downloadUrl)
                 }
 
                 var lastError: Throwable? = null
@@ -143,12 +144,16 @@ object TvUpdateChecker {
                                     val buf = ByteArray(16 * 1024)
                                     var downloaded = 0L
                                     var lastPct = -1
+                                    val startedAt = System.currentTimeMillis()
                                     val effectiveTotal = if (total > 0L) total else 13_000_000L
                                     while (true) {
                                         val n = input.read(buf)
                                         if (n <= 0) break
                                         out.write(buf, 0, n)
                                         downloaded += n
+                                        if (downloaded < 100_000L && System.currentTimeMillis() - startedAt > 10_000L) {
+                                            error("当前下载通道过慢，切换镜像")
+                                        }
                                         val pct = if (total > 0L) {
                                             ((downloaded * 100) / effectiveTotal).toInt().coerceIn(1, 99)
                                         } else {
