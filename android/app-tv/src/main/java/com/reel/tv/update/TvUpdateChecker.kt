@@ -156,12 +156,7 @@ object TvUpdateChecker {
         onProgress: (Int) -> Unit
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
-            val baseDir = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
-                context.externalCacheDir ?: context.cacheDir
-            } else {
-                context.cacheDir
-            }
-            val dir = File(baseDir, "updates").apply { mkdirs() }
+            val dir = resolveWritableUpdateDir(context)
             val apkFile = File(dir, "zhangdeng-tv-${release.versionName}.apk")
             val tmpFile = File(dir, "zhangdeng-tv-${release.versionName}.tmp")
 
@@ -251,6 +246,31 @@ object TvUpdateChecker {
         }
     }
 
+    private fun resolveWritableUpdateDir(context: Context): File {
+        val candidates = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            listOfNotNull(
+                context.externalCacheDir,
+                context.getExternalFilesDir(null),
+                context.cacheDir
+            )
+        } else {
+            listOf(context.cacheDir)
+        }
+        for (base in candidates) {
+            val dir = File(base, "updates")
+            val ok = runCatching {
+                if (!dir.exists()) dir.mkdirs()
+                if (!dir.exists() || !dir.isDirectory) return@runCatching false
+                val probe = File(dir, ".write_test")
+                probe.writeBytes(byteArrayOf(1))
+                probe.delete()
+                true
+            }.getOrDefault(false)
+            if (ok) return dir
+        }
+        return File(context.cacheDir, "updates").apply { mkdirs() }
+    }
+
     private fun launchApkInstaller(context: Context, apkFile: File): Boolean {
         val needsNewTask = context !is Activity
         val pm = context.packageManager
@@ -279,6 +299,10 @@ object TvUpdateChecker {
         val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         } else {
+            // Ensure Android 5/6 PackageInstaller can traverse internal cache dirs if externalCacheDir was unwritable
+            apkFile.parentFile?.setExecutable(true, false)
+            apkFile.parentFile?.setReadable(true, false)
+            apkFile.parentFile?.parentFile?.setExecutable(true, false)
             apkFile.setReadable(true, false)
             Uri.fromFile(apkFile)
         }

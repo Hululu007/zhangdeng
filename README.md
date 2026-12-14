@@ -25,7 +25,7 @@
 ## 下载安装
 
 - **手机 / 平板版最新 APK（v0.2.14）**：[zhangdeng-v0.2.14-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.14/zhangdeng-v0.2.14-release.apk)（Android 8.0+）
-- **TV 大屏版最新 APK（v0.1.10）**：[zhangdeng-tv-v0.1.10-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.10/zhangdeng-tv-v0.1.10-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
+- **TV 大屏版最新 APK（v0.1.11）**：[zhangdeng-tv-v0.1.11-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.11/zhangdeng-tv-v0.1.11-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -60,6 +60,9 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### TV 版 v0.1.11（2026-12-14）
+- **修复 Android 5.1 等老电视应用内更新报 `ENOENT` 错误**：新增可写缓存目录实测回退机制（`externalCacheDir` → `externalFilesDir` → 内部 `cacheDir` 写探针校验），解决部分 Android 5/6 电视 `/storage/sdcard0` 不可写导致的下载失败，并在走内部缓存安装时自动放开目录可执行与文件可读权限。
 
 ### 手机 / 平板版 v0.2.14 & TV 版 v0.1.10（2026-12-13）
 - **双端接入私有 Cloudflare Worker 更新主通道（`dl.chenzijian.cn`）**：优先读取 `https://dl.chenzijian.cn/zhangdeng/version.json`（5 秒超时）并直接下载 `downloadUrl` 不拼接第三方镜像，保留应用内下载 → 拉起安装；主地址不可达/超时/403 或非匹配端包时自动防串包回退至 GitHub Releases API + 国内镜像兜底。
@@ -166,4 +169,4 @@ cd android
 ```
 输出 APK 分别位于：
 - 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.14-release.apk`
-- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.10-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.11-release.apk`
