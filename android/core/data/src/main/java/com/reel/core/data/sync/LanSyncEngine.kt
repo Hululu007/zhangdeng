@@ -88,6 +88,9 @@ class LanSyncEngine @Inject constructor(
     private val _incomingHandoff = MutableSharedFlow<HandoffPlayRequest>(extraBufferCapacity = 4)
     val incomingHandoff: SharedFlow<HandoffPlayRequest> = _incomingHandoff.asSharedFlow()
 
+    private val _incomingInvite = MutableSharedFlow<FamilyInviteRequest>(extraBufferCapacity = 2)
+    val incomingInvite: SharedFlow<FamilyInviteRequest> = _incomingInvite.asSharedFlow()
+
     private val _sourcesChangedTick = MutableStateFlow(0)
     val sourcesChangedTick: StateFlow<Int> = _sourcesChangedTick.asStateFlow()
 
@@ -222,6 +225,38 @@ class LanSyncEngine @Inject constructor(
         refreshIdentityState()
         _uiState.value = _uiState.value.copy(lastStatus = "已退出家庭同步组")
     }
+
+    /**
+     * Sends a LAN family group invitation to an unpaired nearby device.
+     * The target device must explicitly confirm in a modal dialog before joining.
+     */
+    suspend fun invitePeerToFamily(peer: SyncPeer): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            refreshIdentityState()
+            val st = _uiState.value
+            require(st.familyId.isNotBlank() && st.familySecret.isNotBlank()) { "请先创建或加入家庭同步组" }
+            val payload = json.encodeToString(
+                FamilyInviteRequest(
+                    fromDeviceId = st.deviceId,
+                    fromDeviceName = st.deviceName.ifBlank { "掌灯设备" },
+                    fromDeviceType = currentDeviceType,
+                    familyId = st.familyId,
+                    familySecret = st.familySecret
+                )
+            )
+            val req = Request.Builder()
+                .url("http://${peer.host}:${peer.port}/sync/invite")
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            syncHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("对方拒绝或版本不支持邀请（HTTP ${resp.code}）")
+            }
+            _uiState.value = _uiState.value.copy(lastStatus = "已向 ${peer.deviceName} 发送入组邀请，请在对方设备上点击确认")
+        }
+    }
+
+    suspend fun acceptIncomingInvite(invite: FamilyInviteRequest): Result<SyncApplySummary> =
+        joinFamily(invite.familyId, invite.familySecret)
 
     suspend fun setSyncEnabled(enabled: Boolean) {
         prefs.setLanSyncEnabled(enabled)
@@ -542,6 +577,24 @@ class LanSyncEngine @Inject constructor(
             if (method == "GET" && path == "/sync/ping") {
                 val beacon = SyncBeacon(st.deviceId, st.deviceName, currentDeviceType, st.familyId, st.serverPort)
                 writeHttpResponse(sock, 200, json.encodeToString(beacon))
+                return
+            }
+
+            // Unauthenticated LAN invitation endpoint: never auto-joins; emits to UI for explicit user approval
+            if (method == "POST" && path == "/sync/invite") {
+                val invite = runCatching {
+                    json.decodeFromString<FamilyInviteRequest>(String(bodyBytes, StandardCharsets.UTF_8))
+                }.getOrNull()
+                if (invite == null ||
+                    invite.familyId.isBlank() ||
+                    invite.familySecret.length < 6 ||
+                    invite.fromDeviceId == st.deviceId
+                ) {
+                    writeHttpResponse(sock, 400, """{"error":"bad_invite"}""")
+                    return
+                }
+                _incomingInvite.tryEmit(invite)
+                writeHttpResponse(sock, 200, """{"ok":true}""")
                 return
             }
 

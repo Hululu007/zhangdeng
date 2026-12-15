@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             ReelTheme {
                 var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+                var pendingInvite by remember { mutableStateOf<com.reel.core.data.sync.FamilyInviteRequest?>(null) }
                 var downloadProgress by remember { mutableStateOf<Int?>(null) }
                 var downloadError by remember { mutableStateOf<String?>(null) }
                 var needsInstallPermission by remember { mutableStateOf(false) }
@@ -176,7 +177,68 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // Receive LAN family group invitation from another device
+                LaunchedEffect(Unit) {
+                    lanSyncEngine.incomingInvite.collect { invite ->
+                        pendingInvite = invite
+                    }
+                }
+
                 ReelNavHost()
+
+                pendingInvite?.let { invite ->
+                    AlertDialog(
+                        onDismissRequest = { pendingInvite = null },
+                        containerColor = ReelColors.Ink2,
+                        title = {
+                            Text(
+                                text = "收到家庭同步组邀请",
+                                fontFamily = FontFamily.Serif,
+                                fontWeight = FontWeight.Bold,
+                                color = ReelColors.Paper
+                            )
+                        },
+                        text = {
+                            Text(
+                                text = "「${invite.fromDeviceName}」邀请本机加入家庭同步组（家庭码 ${invite.familyId}）。同意后将在同 Wi-Fi 下自动双向同步继续观看、追剧与影视源。",
+                                color = ReelColors.BodyText,
+                                fontSize = 13.5.sp,
+                                lineHeight = 20.sp
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    pendingInvite = null
+                                    updateScope.launch {
+                                        lanSyncEngine.acceptIncomingInvite(invite)
+                                            .onSuccess { summary ->
+                                                Toast.makeText(
+                                                    this@MainActivity,
+                                                    if (summary.totalChanges > 0) "已加入家庭组并同步 ${summary.totalChanges} 项数据" else "已加入家庭组 ${invite.familyId}",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                            .onFailure { err ->
+                                                Toast.makeText(
+                                                    this@MainActivity,
+                                                    "加入失败：${err.message ?: "网络异常"}",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                    }
+                                }
+                            ) {
+                                Text("同意加入", color = ReelColors.Lamp, fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { pendingInvite = null }) {
+                                Text("拒绝", color = ReelColors.Dim)
+                            }
+                        }
+                    )
+                }
 
                 pendingUpdate?.let { upd ->
                     val isDownloading = downloadProgress != null

@@ -24,12 +24,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DashboardCustomize
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.Speaker
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -84,6 +83,7 @@ private enum class SettingsCategory(val title: String, val icon: ImageVector) {
     LIVE("直播与启动", Icons.Outlined.LiveTv),
     AUDIO("声音与回音壁", Icons.Outlined.Speaker),
     HOME("首页板块定制", Icons.Outlined.DashboardCustomize),
+    FAMILY_SYNC("家庭同步组", Icons.Outlined.Devices),
     MAINTENANCE("缓存与更新", Icons.Outlined.Storage)
 }
 
@@ -104,7 +104,6 @@ fun TvSettingsScreen(
     val activityContext = LocalContext.current
     var selectedCategory by remember { mutableStateOf(SettingsCategory.SOURCES) }
     var showLanDialog by remember { mutableStateOf(false) }
-    var showJoinFamilyDialog by remember { mutableStateOf(false) }
     val categoryRequesters = remember { SettingsCategory.entries.associateWith { FocusRequester() } }
     val rightPaneFirstRequester = remember { FocusRequester() }
     val defaultLiveFocusRequester = remember { FocusRequester() }
@@ -374,7 +373,7 @@ fun TvSettingsScreen(
                         }
                     }
 
-                    SettingsCategory.MAINTENANCE -> {
+                    SettingsCategory.FAMILY_SYNC -> {
                         item { SubHeader("多端家庭无感同步（手机 / 平板 / TV）") }
                         item {
                             val syncDesc = if (syncState.familyId.isNotBlank()) {
@@ -392,18 +391,8 @@ fun TvSettingsScreen(
                             )
                         }
                         item {
-                            val nearbyCount = syncState.nearbyPeers.count { it.familyId.isNotBlank() && it.familyId != syncState.familyId }
-                            val joinDesc = if (nearbyCount > 0) {
-                                "已发现附近 $nearbyCount 个已有家庭组！输入手机/Pad 端显示的 6 位家庭码与密钥即可加入"
-                            } else {
-                                "输入手机或 Pad 端「多端同步」页面显示的 6 位家庭码与密钥，将本台电视加入已有家庭组"
-                            }
-                            ActionSettingRow(
-                                title = "加入已有家庭组",
-                                description = joinDesc,
-                                buttonText = "输入家庭码",
-                                primary = syncState.familyId.isBlank() && nearbyCount > 0,
-                                onClick = { showJoinFamilyDialog = true }
+                            EmptyHint(
+                                "如需将本台电视加入手机或 Pad 已有的家庭组：请在手机/Pad 打开「设置 → 多端同步」，在附近设备中点击本机（${syncState.deviceName.ifBlank { "当前电视" }}）右侧的「邀请入组」，电视弹出确认窗后按遥控器确定即可，无需输入密码。"
                             )
                         }
                         if (syncState.familyId.isNotBlank()) {
@@ -424,12 +413,16 @@ fun TvSettingsScreen(
                                 )
                             }
                         }
+                    }
+
+                    SettingsCategory.MAINTENANCE -> {
                         item { SubHeader("播放缓冲与晚高峰防卡顿") }
                         item {
                             ToggleSettingRow(
                                 title = "多线程分片预取",
                                 description = "晚高峰并发预拉后续视频分片以突破单连接限速，遇站点限流自动降级为单线程",
                                 enabled = state.vodPrefetchEnabled,
+                                modifier = Modifier.focusRequester(rightPaneFirstRequester),
                                 onToggle = viewModel::toggleVodPrefetch
                             )
                         }
@@ -585,105 +578,6 @@ fun TvSettingsScreen(
                     primary = true,
                     onClick = viewModel::dismissFamilySyncQr
                 )
-            }
-        }
-    }
-
-    if (showJoinFamilyDialog) {
-        var fidInput by remember { mutableStateOf("") }
-        var secInput by remember { mutableStateOf("") }
-        val discoveredGroups = remember(syncState.nearbyPeers, syncState.familyId) {
-            syncState.nearbyPeers
-                .filter { it.familyId.isNotBlank() && it.familyId != syncState.familyId }
-                .distinctBy { it.familyId }
-        }
-        Dialog(onDismissRequest = { showJoinFamilyDialog = false }) {
-            Column(
-                modifier = Modifier
-                    .width(540.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(ReelColors.Ink2)
-                    .border(2.dp, ReelColors.Lamp.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
-                    .padding(28.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text(
-                    text = "加入已有家庭同步组",
-                    color = ReelColors.Paper,
-                    fontFamily = TvFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 24.sp
-                )
-                Text(
-                    text = "请在手机或 Pad 端打开「设置 → 多端同步」，查看 6 位家庭码与密钥并填入下方：",
-                    color = ReelColors.BodyText,
-                    fontFamily = TvFontFamily,
-                    fontSize = 15.sp
-                )
-                if (discoveredGroups.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "局域网已发现的家庭组（点击快速填入家庭码）：",
-                            color = ReelColors.Lamp,
-                            fontFamily = TvFontFamily,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        discoveredGroups.take(3).forEach { peer ->
-                            TvActionButton(
-                                text = "家庭码 ${peer.familyId}（${peer.deviceName}）",
-                                onClick = { fidInput = peer.familyId }
-                            )
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = fidInput,
-                    onValueChange = { fidInput = it.trim() },
-                    label = { Text("6 位家庭码", color = ReelColors.Dim) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = ReelColors.Paper,
-                        unfocusedTextColor = ReelColors.Paper,
-                        focusedBorderColor = ReelColors.Lamp,
-                        unfocusedBorderColor = ReelColors.Line,
-                        cursorColor = ReelColors.Lamp
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = secInput,
-                    onValueChange = { secInput = it.trim() },
-                    label = { Text("家庭密钥（区分大小写）", color = ReelColors.Dim) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = ReelColors.Paper,
-                        unfocusedTextColor = ReelColors.Paper,
-                        focusedBorderColor = ReelColors.Lamp,
-                        unfocusedBorderColor = ReelColors.Line,
-                        cursorColor = ReelColors.Lamp
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
-                ) {
-                    TvActionButton(
-                        text = "取消",
-                        onClick = { showJoinFamilyDialog = false }
-                    )
-                    TvActionButton(
-                        text = "确认加入",
-                        primary = true,
-                        onClick = {
-                            if (fidInput.isNotBlank() && secInput.isNotBlank()) {
-                                viewModel.joinFamilyGroup(fidInput, secInput)
-                                showJoinFamilyDialog = false
-                            }
-                        }
-                    )
-                }
             }
         }
     }

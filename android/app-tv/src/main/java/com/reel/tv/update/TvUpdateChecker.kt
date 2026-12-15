@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.reel.core.data.update.MultiSourceApkDownloader
+import com.reel.core.database.prefs.ReelPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -22,7 +24,10 @@ import java.util.concurrent.TimeUnit
 data class TvReleaseInfo(
     val versionName: String,
     val downloadUrl: String,
-    val releaseNotes: String
+    val releaseNotes: String,
+    val sha256: String? = null,
+    val githubDownloadUrl: String? = null,
+    val mirrors: List<String> = emptyList()
 )
 
 object TvUpdateChecker {
@@ -41,6 +46,8 @@ object TvUpdateChecker {
         val versionName = tvNode["versionName"]?.jsonPrimitive?.content?.trim().orEmpty().ifBlank { tag }
         val downloadUrl = tvNode["downloadUrl"]?.jsonPrimitive?.content?.trim().orEmpty()
         val notes = tvNode["notes"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val sha256 = tvNode["sha256"]?.jsonPrimitive?.content?.trim()?.takeIf(String::isNotBlank)
+        val mirrors = parseMirrors(tvNode["mirrors"] ?: root["mirrors"])
         if (versionName.isBlank() || downloadUrl.isBlank()) {
             error("Worker version.json 缺少必要字段")
         }
@@ -52,15 +59,30 @@ object TvUpdateChecker {
             error("Worker 主地址当前返回非 TV 包，自动回退 TV 源")
         }
         val cleanVer = versionName.removePrefix("tv-v").removePrefix("v").removePrefix("V")
+        val effectiveTag = tag.ifBlank { "tv-v$cleanVer" }
+        val ghFallback = tvNode["githubDownloadUrl"]?.jsonPrimitive?.content?.trim().orEmpty().ifBlank {
+            "https://github.com/Jianzichen/zhangdeng/releases/download/$effectiveTag/zhangdeng-tv-v$cleanVer-release.apk"
+        }
         return if (isNewerVersion(cleanVer, currentVersionName)) {
             TvReleaseInfo(
                 versionName = cleanVer,
                 downloadUrl = downloadUrl,
-                releaseNotes = notes
+                releaseNotes = notes,
+                sha256 = sha256,
+                githubDownloadUrl = ghFallback,
+                mirrors = mirrors
             )
         } else {
             null
         }
+    }
+
+    private fun parseMirrors(el: kotlinx.serialization.json.JsonElement?): List<String> {
+        val arr = runCatching { el?.jsonArray }.getOrNull() ?: return emptyList()
+        return arr.mapNotNull { item ->
+            runCatching { item.jsonPrimitive.content.trim() }.getOrNull()
+                ?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        }.distinct()
     }
 
     fun parseLatestTvRelease(rawJson: String, currentVersionName: String): TvReleaseInfo? {
@@ -104,7 +126,11 @@ object TvUpdateChecker {
         return false
     }
 
-    suspend fun checkUpdate(client: OkHttpClient, currentVersionName: String): Result<TvReleaseInfo?> =
+    suspend fun checkUpdate(
+        client: OkHttpClient,
+        currentVersionName: String,
+        prefs: ReelPreferences? = null
+    ): Result<TvReleaseInfo?> =
         withContext(Dispatchers.IO) {
             // 1. Primary: Cloudflare Worker version.json (5s timeout, domestic direct)
             val primaryRes = runCatching {
@@ -125,7 +151,12 @@ object TvUpdateChecker {
                     parsePrimaryTvVersionJson(resp.body?.string().orEmpty(), currentVersionName)
                 }
             }
-            if (primaryRes.isSuccess) return@withContext primaryRes
+            if (primaryRes.isSuccess) {
+                primaryRes.getOrNull()?.mirrors?.takeIf { it.isNotEmpty() }?.let {
+                    prefs?.saveRemoteUpdateMirrors(it)
+                }
+                return@withContext primaryRes
+            }
 
             // 2. Fallback: GitHub Releases API (scans 15 releases for zhangdeng-tv-*.apk)
             runCatching {
@@ -153,6 +184,7 @@ object TvUpdateChecker {
         context: Context,
         client: OkHttpClient,
         release: TvReleaseInfo,
+        prefs: ReelPreferences? = null,
         onProgress: (Int) -> Unit
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
@@ -160,86 +192,24 @@ object TvUpdateChecker {
             val apkFile = File(dir, "zhangdeng-tv-${release.versionName}.apk")
             val tmpFile = File(dir, "zhangdeng-tv-${release.versionName}.tmp")
 
-            if (!apkFile.exists() || apkFile.length() < 1_000_000L) {
-                val downloadClient = client.newBuilder()
-                    .connectTimeout(8, TimeUnit.SECONDS)
-                    .readTimeout(15, TimeUnit.SECONDS)
-                    .followRedirects(true)
-                    .followSslRedirects(true)
-                    .build()
-
-                // Direct Worker URL (e.g. dl.chenzijian.cn) is used directly without prepending mirrors;
-                // Fallback GitHub URLs prefer fast domestic mirrors first.
-                val candidateUrls = buildList {
-                    if (release.downloadUrl.startsWith("https://github.com/", ignoreCase = true)) {
-                        add("https://gh-proxy.org/${release.downloadUrl}")
-                        add("https://gh-proxy.com/${release.downloadUrl}")
-                        add("https://ghfast.top/${release.downloadUrl}")
-                        add(release.downloadUrl)
-                    } else {
-                        add(release.downloadUrl)
-                    }
-                }
-
-                var lastError: Throwable? = null
-                var downloadedOk = false
-                for (url in candidateUrls) {
-                    try {
-                        val req = Request.Builder()
-                            .url(url)
-                            .header("User-Agent", "Mozilla/5.0 (Linux; Android TV) zhangdeng-tv-updater")
-                            .build()
-                        downloadClient.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) error("下载失败 HTTP ${resp.code}")
-                            val body = resp.body ?: error("空响应体")
-                            val total = body.contentLength()
-                            onProgress(0)
-                            body.byteStream().use { input ->
-                                tmpFile.outputStream().use { out ->
-                                    val buf = ByteArray(16 * 1024)
-                                    var downloaded = 0L
-                                    var lastPct = -1
-                                    val startedAt = System.currentTimeMillis()
-                                    val effectiveTotal = if (total > 0L) total else 13_000_000L
-                                    while (true) {
-                                        val n = input.read(buf)
-                                        if (n <= 0) break
-                                        out.write(buf, 0, n)
-                                        downloaded += n
-                                        if (downloaded < 100_000L && System.currentTimeMillis() - startedAt > 10_000L) {
-                                            error("当前下载通道过慢，切换镜像")
-                                        }
-                                        val pct = if (total > 0L) {
-                                            ((downloaded * 100) / effectiveTotal).toInt().coerceIn(1, 99)
-                                        } else {
-                                            ((downloaded * 95) / effectiveTotal).toInt().coerceIn(1, 95)
-                                        }
-                                        if (pct != lastPct) {
-                                            lastPct = pct
-                                            onProgress(pct)
-                                        }
-                                    }
-                                }
-                            }
-                            if (tmpFile.length() < 1_000_000L) {
-                                error("安装包文件异常")
-                            }
-                        }
-                        if (apkFile.exists()) apkFile.delete()
-                        tmpFile.renameTo(apkFile)
-                        downloadedOk = true
-                        break
-                    } catch (e: Throwable) {
-                        lastError = e
-                        tmpFile.delete()
-                    }
-                }
-                if (!downloadedOk) {
-                    throw (lastError ?: Exception("下载失败，请检查网络连接"))
-                }
-            }
-
-            onProgress(100)
+            val effectiveMirrors = release.mirrors.ifEmpty { prefs?.getRemoteUpdateMirrors().orEmpty() }
+            val candidateUrls = MultiSourceApkDownloader.buildCandidateUrls(
+                primaryDownloadUrl = release.downloadUrl,
+                githubDownloadUrl = release.githubDownloadUrl,
+                remoteMirrors = effectiveMirrors
+            )
+            MultiSourceApkDownloader.downloadAndVerify(
+                context = context,
+                okHttpClient = client,
+                candidateUrls = candidateUrls,
+                destApkFile = apkFile,
+                tmpFile = tmpFile,
+                userAgent = "Mozilla/5.0 (Linux; Android TV) zhangdeng-tv-updater",
+                expectedSha256 = release.sha256,
+                minFileBytes = 1_000_000L,
+                estimatedFallbackBytes = 13_000_000L,
+                onProgress = onProgress
+            )
             withContext(Dispatchers.Main) {
                 launchApkInstaller(context, apkFile)
             }

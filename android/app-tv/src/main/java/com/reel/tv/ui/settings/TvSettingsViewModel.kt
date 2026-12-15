@@ -272,7 +272,7 @@ class TvSettingsViewModel @Inject constructor(
 
     fun checkUpdate() = viewModelScope.launch {
         statusFlow.value = "正在检查新版本..."
-        TvUpdateChecker.checkUpdate(okHttpClient, BuildConfig.VERSION_NAME)
+        TvUpdateChecker.checkUpdate(okHttpClient, BuildConfig.VERSION_NAME, prefs)
             .onSuccess { rel ->
                 updateFlow.value = rel
                 statusFlow.value = if (rel != null) "发现新版本 v${rel.versionName}" else "当前已是最新版本 v${BuildConfig.VERSION_NAME}"
@@ -287,8 +287,8 @@ class TvSettingsViewModel @Inject constructor(
         if (progressFlow.value != null) return
         viewModelScope.launch {
             progressFlow.value = 0
-            statusFlow.value = "正在下载 v${rel.versionName}..."
-            TvUpdateChecker.downloadAndInstall(launcherContext, okHttpClient, rel) { pct ->
+            statusFlow.value = "正在多源测速并下载 v${rel.versionName}..."
+            TvUpdateChecker.downloadAndInstall(launcherContext, okHttpClient, rel, prefs) { pct ->
                 progressFlow.value = pct
                 statusFlow.value = if (pct >= 100) {
                     "下载完成，正在拉起系统安装器..."

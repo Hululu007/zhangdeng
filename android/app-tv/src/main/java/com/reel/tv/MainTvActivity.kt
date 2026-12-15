@@ -10,12 +10,19 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -24,17 +31,24 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.reel.core.data.MediaRepository
 import com.reel.core.data.sync.LanSyncEngine
 import com.reel.core.data.sync.SyncDeviceType
@@ -119,6 +133,13 @@ class MainTvActivity : ComponentActivity() {
 
         setContent {
             ReelTheme {
+                var pendingInvite by remember { mutableStateOf<com.reel.core.data.sync.FamilyInviteRequest?>(null) }
+                val tvScope = rememberCoroutineScope()
+                LaunchedEffect(Unit) {
+                    lanSyncEngine.incomingInvite.collect { invite ->
+                        pendingInvite = invite
+                    }
+                }
                 LaunchedEffect(Unit) {
                     lanSyncEngine.incomingHandoff.collect { req ->
                         repository.saveWatchProgress(
@@ -164,6 +185,74 @@ class MainTvActivity : ComponentActivity() {
                         onRootFocusChanged = { hasComposeFocus = it },
                         onExitApp = { finish() }
                     )
+
+                    pendingInvite?.let { invite ->
+                        val acceptFocus = remember { FocusRequester() }
+                        LaunchedEffect(invite) {
+                            kotlinx.coroutines.delay(120L)
+                            runCatching { acceptFocus.requestFocus() }
+                        }
+                        androidx.compose.ui.window.Dialog(onDismissRequest = { pendingInvite = null }) {
+                            Column(
+                                modifier = Modifier
+                                    .width(540.dp)
+                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                                    .background(ReelColors.Ink2)
+                                    .border(2.dp, ReelColors.Lamp.copy(alpha = 0.7f), androidx.compose.foundation.shape.RoundedCornerShape(16.dp))
+                                    .padding(28.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                Text(
+                                    text = "收到家庭同步组邀请",
+                                    color = ReelColors.Paper,
+                                    fontFamily = com.reel.tv.ui.components.TvFontFamily,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                    fontSize = 26.sp
+                                )
+                                Text(
+                                    text = "「${invite.fromDeviceName}」邀请本台电视加入家庭同步组（家庭码 ${invite.familyId}）。同意后将自动同步继续观看、追剧与影视源（保留电视端短剧开关）。",
+                                    color = ReelColors.BodyText,
+                                    fontFamily = com.reel.tv.ui.components.TvFontFamily,
+                                    fontSize = 18.sp,
+                                    lineHeight = 26.sp
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.End)
+                                ) {
+                                    com.reel.tv.ui.components.TvActionButton(
+                                        text = "拒绝",
+                                        onClick = { pendingInvite = null }
+                                    )
+                                    com.reel.tv.ui.components.TvActionButton(
+                                        text = "同意加入",
+                                        primary = true,
+                                        modifier = Modifier.focusRequester(acceptFocus),
+                                        onClick = {
+                                            pendingInvite = null
+                                            tvScope.launch {
+                                                lanSyncEngine.acceptIncomingInvite(invite)
+                                                    .onSuccess { summary ->
+                                                        Toast.makeText(
+                                                            this@MainTvActivity,
+                                                            if (summary.totalChanges > 0) "已加入家庭组并同步 ${summary.totalChanges} 项数据" else "已加入家庭组 ${invite.familyId}",
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }
+                                                    .onFailure { err ->
+                                                        Toast.makeText(
+                                                            this@MainTvActivity,
+                                                            "加入失败：${err.message ?: "网络异常"}",
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

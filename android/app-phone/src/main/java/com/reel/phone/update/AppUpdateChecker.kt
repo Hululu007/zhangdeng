@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.reel.core.data.update.MultiSourceApkDownloader
+import com.reel.core.database.prefs.ReelPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -20,12 +22,16 @@ import javax.inject.Singleton
 data class AppUpdateInfo(
     val latestVersion: String,
     val downloadUrl: String,
-    val releaseNotes: String = ""
+    val releaseNotes: String = "",
+    val sha256: String? = null,
+    val githubDownloadUrl: String? = null,
+    val mirrors: List<String> = emptyList()
 )
 
 @Singleton
 class AppUpdateChecker @Inject constructor(
-    private val okHttpClient: OkHttpClient
+    private val okHttpClient: OkHttpClient,
+    private val prefs: ReelPreferences
 ) {
     companion object {
         private const val REPO = "Jianzichen/zhangdeng"
@@ -43,7 +49,12 @@ class AppUpdateChecker @Inject constructor(
      */
     suspend fun checkLatest(currentVersion: String): Result<AppUpdateInfo?> = withContext(Dispatchers.IO) {
         val primaryRes = runCatching { fetchFromPrimaryWorker(currentVersion) }
-        if (primaryRes.isSuccess) return@withContext primaryRes
+        if (primaryRes.isSuccess) {
+            primaryRes.getOrNull()?.mirrors?.takeIf { it.isNotEmpty() }?.let {
+                prefs.saveRemoteUpdateMirrors(it)
+            }
+            return@withContext primaryRes
+        }
 
         val apiRes = runCatching { fetchFromGitHubApi(currentVersion) }
         if (apiRes.isSuccess) return@withContext apiRes
@@ -85,12 +96,34 @@ class AppUpdateChecker @Inject constructor(
         val ver = obj.optString("versionName", "").trim().ifBlank { tag }
         val dlUrl = obj.optString("downloadUrl", "").trim()
         val notes = obj.optString("notes", "").trim()
+        val sha256 = obj.optString("sha256", "").trim().takeIf(String::isNotBlank)
+        val mirrors = parseMirrorsArray(obj.optJSONArray("mirrors"))
         if (ver.isBlank() || dlUrl.isBlank()) error("Worker version.json 缺少必要字段")
         // Never cross-install a TV APK on Phone/Pad
         if (tag.startsWith("tv-", ignoreCase = true) || dlUrl.contains("zhangdeng-tv-", ignoreCase = true)) {
             error("Worker 返回的是 TV 安装包，跳过并回退")
         }
-        return buildUpdateIfNewer(tag = ver, apkUrl = dlUrl, notes = notes, currentVersion = currentVersion)
+        val cleanVer = ver.removePrefix("v").removePrefix("V")
+        val effectiveTag = tag.ifBlank { "v$cleanVer" }
+        val ghFallback = obj.optString("githubDownloadUrl", "").trim().ifBlank {
+            "https://github.com/$REPO/releases/download/$effectiveTag/zhangdeng-v$cleanVer-release.apk"
+        }
+        return buildUpdateIfNewer(
+            tag = ver,
+            apkUrl = dlUrl,
+            notes = notes,
+            currentVersion = currentVersion,
+            sha256 = sha256,
+            githubDownloadUrl = ghFallback,
+            mirrors = mirrors
+        )
+    }
+
+    private fun parseMirrorsArray(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            arr.optString(i, "").trim().takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        }.distinct()
     }
 
     private fun fetchFromGitHubApi(currentVersion: String): AppUpdateInfo? {
@@ -182,83 +215,24 @@ class AppUpdateChecker @Inject constructor(
             val apkFile = File(dir, "zhangdeng-v${info.latestVersion}-release.apk")
             val tmpFile = File(dir, "zhangdeng-v${info.latestVersion}.tmp")
 
-            if (!apkFile.exists() || apkFile.length() < 500_000L) {
-                val downloadClient = okHttpClient.newBuilder()
-                    .connectTimeout(8, TimeUnit.SECONDS)
-                    .readTimeout(15, TimeUnit.SECONDS)
-                    .followRedirects(true)
-                    .followSslRedirects(true)
-                    .build()
-
-                val candidateUrls = buildList {
-                    if (info.downloadUrl.startsWith("https://github.com/", ignoreCase = true)) {
-                        // Fallback GitHub URL: prefer domestic mirrors first
-                        add("https://gh-proxy.org/${info.downloadUrl}")
-                        add("https://gh-proxy.com/${info.downloadUrl}")
-                        add("https://ghfast.top/${info.downloadUrl}")
-                        add(info.downloadUrl)
-                    } else {
-                        // Direct Worker URL (e.g. dl.chenzijian.cn): use directly without prepending mirrors
-                        add(info.downloadUrl)
-                    }
-                }
-
-                var lastError: Throwable? = null
-                var downloadedOk = false
-                for (url in candidateUrls) {
-                    try {
-                        val req = Request.Builder()
-                            .url(url)
-                            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) zhangdeng-updater")
-                            .build()
-                        downloadClient.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                            val body = resp.body ?: error("空响应体")
-                            val total = body.contentLength()
-                            onProgress(0)
-                            body.byteStream().use { input ->
-                                tmpFile.outputStream().use { out ->
-                                    val buf = ByteArray(16 * 1024)
-                                    var downloaded = 0L
-                                    var lastPct = -1
-                                    val startedAt = System.currentTimeMillis()
-                                    while (true) {
-                                        val n = input.read(buf)
-                                        if (n <= 0) break
-                                        out.write(buf, 0, n)
-                                        downloaded += n
-                                        if (downloaded < 100_000L && System.currentTimeMillis() - startedAt > 10_000L) {
-                                            error("当前下载通道过慢，切换镜像")
-                                        }
-                                        if (total > 0L) {
-                                            val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
-                                            if (pct != lastPct) {
-                                                lastPct = pct
-                                                onProgress(pct)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (tmpFile.length() < 500_000L) {
-                                error("安装包文件异常")
-                            }
-                        }
-                        if (apkFile.exists()) apkFile.delete()
-                        tmpFile.renameTo(apkFile)
-                        downloadedOk = true
-                        break
-                    } catch (e: Throwable) {
-                        lastError = e
-                        tmpFile.delete()
-                    }
-                }
-                if (!downloadedOk) {
-                    throw (lastError ?: Exception("下载失败，请稍后重试"))
-                }
-            }
-
-            onProgress(100)
+            val effectiveMirrors = info.mirrors.ifEmpty { prefs.getRemoteUpdateMirrors() }
+            val candidateUrls = MultiSourceApkDownloader.buildCandidateUrls(
+                primaryDownloadUrl = info.downloadUrl,
+                githubDownloadUrl = info.githubDownloadUrl,
+                remoteMirrors = effectiveMirrors
+            )
+            MultiSourceApkDownloader.downloadAndVerify(
+                context = context,
+                okHttpClient = okHttpClient,
+                candidateUrls = candidateUrls,
+                destApkFile = apkFile,
+                tmpFile = tmpFile,
+                userAgent = "Mozilla/5.0 (Linux; Android 14) zhangdeng-updater",
+                expectedSha256 = info.sha256,
+                minFileBytes = 500_000L,
+                estimatedFallbackBytes = 5_000_000L,
+                onProgress = onProgress
+            )
             withContext(Dispatchers.Main) {
                 launchApkInstaller(context, apkFile)
             }
@@ -289,14 +263,20 @@ class AppUpdateChecker @Inject constructor(
         tag: String,
         apkUrl: String,
         notes: String,
-        currentVersion: String
+        currentVersion: String,
+        sha256: String? = null,
+        githubDownloadUrl: String? = null,
+        mirrors: List<String> = emptyList()
     ): AppUpdateInfo? {
         val remoteVer = tag.removePrefix("v").removePrefix("V")
         if (remoteVer.isNotBlank() && compareVersions(remoteVer, currentVersion) > 0) {
             return AppUpdateInfo(
                 latestVersion = remoteVer,
                 downloadUrl = apkUrl,
-                releaseNotes = notes
+                releaseNotes = notes,
+                sha256 = sha256,
+                githubDownloadUrl = githubDownloadUrl,
+                mirrors = mirrors
             )
         }
         return null

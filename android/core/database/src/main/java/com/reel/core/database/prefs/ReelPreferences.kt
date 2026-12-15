@@ -51,6 +51,7 @@ class ReelPreferences @Inject constructor(
         val SYNC_TOMBSTONES_WATCHLIST = stringPreferencesKey("lan_sync_tombstones_watchlist")
         val SYNC_TOMBSTONES_SOURCES = stringPreferencesKey("lan_sync_tombstones_sources")
         val SYNC_KNOWN_FAMILY_PEERS = stringPreferencesKey("lan_sync_known_family_peers")
+        val UPDATE_MIRRORS_JSON = stringPreferencesKey("update_remote_mirrors_v1")
         val VOD_PREFETCH_ENABLED = booleanPreferencesKey("vod_hls_prefetch_enabled")
     }
 
@@ -385,6 +386,22 @@ class ReelPreferences @Inject constructor(
         context.reelDataStore.edit { prefs ->
             if (raw.isBlank()) prefs.remove(Keys.SYNC_KNOWN_FAMILY_PEERS)
             else prefs[Keys.SYNC_KNOWN_FAMILY_PEERS] = raw
+        }
+    }
+
+    suspend fun getRemoteUpdateMirrors(): List<String> {
+        val raw = context.reelDataStore.data.first()[Keys.UPDATE_MIRRORS_JSON].orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.split("\n").map { it.trim() }.filter { it.startsWith("http://") || it.startsWith("https://") }
+    }
+
+    suspend fun saveRemoteUpdateMirrors(mirrors: List<String>) {
+        val clean = mirrors.map { it.trim() }
+            .filter { it.startsWith("http://") || it.startsWith("https://") }
+            .distinct()
+        if (clean.isEmpty()) return
+        context.reelDataStore.edit { prefs ->
+            prefs[Keys.UPDATE_MIRRORS_JSON] = clean.joinToString("\n")
         }
     }
 

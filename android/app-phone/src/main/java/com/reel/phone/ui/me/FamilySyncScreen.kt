@@ -133,6 +133,18 @@ class FamilySyncViewModel @Inject constructor(
         viewModelScope.launch { syncEngine.setSyncEnabled(enabled) }
     }
 
+    fun invitePeer(peer: SyncPeer) {
+        viewModelScope.launch {
+            syncEngine.invitePeerToFamily(peer)
+                .onSuccess {
+                    _toast.value = "已向 ${peer.deviceName} 发送入组邀请，请在对方设备上点击确认"
+                }
+                .onFailure { err ->
+                    _toast.value = "发送邀请失败：${err.message ?: "请确认对方已打开掌灯并升级到最新版本"}"
+                }
+        }
+    }
+
     fun syncNow(overwriteSources: Boolean = false) {
         viewModelScope.launch {
             syncEngine.syncWithAllPeers(overwriteSources = overwriteSources)
@@ -528,7 +540,16 @@ fun FamilySyncScreen(
                         )
                     }
                     items(state.nearbyPeers, key = { "near_${it.deviceId}" }) { peer ->
-                        PeerRowCard(peer = peer, trusted = false, isSelf = false, isOnline = true)
+                        PeerRowCard(
+                            peer = peer,
+                            trusted = false,
+                            isSelf = false,
+                            isOnline = true,
+                            onInvite = if (state.familyId.isNotBlank()) {
+                                { viewModel.invitePeer(peer) }
+                            } else null,
+                            modifier = Modifier.animateItem()
+                        )
                     }
                 }
 
@@ -690,6 +711,7 @@ private fun PeerRowCard(
     trusted: Boolean,
     isSelf: Boolean = false,
     isOnline: Boolean = true,
+    onInvite: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val icon = when (peer.deviceType) {
@@ -751,21 +773,35 @@ private fun PeerRowCard(
                 }
                 Text(addressText, color = ReelColors.Dim, fontSize = 12.sp)
             }
-            Text(
-                text = when {
-                    isSelf -> "当前设备"
-                    trusted -> "已入组"
-                    else -> "未配对"
-                },
-                color = when {
-                    isSelf -> ReelColors.Lamp
-                    trusted && isOnline -> Color(0xFF9CC49A)
-                    else -> ReelColors.Dim
-                },
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
+            if (onInvite != null) {
+                Button(
+                    onClick = onInvite,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ReelColors.Lamp,
+                        contentColor = ReelColors.LampInk
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Text("邀请入组", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            } else {
+                Text(
+                    text = when {
+                        isSelf -> "当前设备"
+                        trusted -> "已入组"
+                        else -> "未配对"
+                    },
+                    color = when {
+                        isSelf -> ReelColors.Lamp
+                        trusted && isOnline -> Color(0xFF9CC49A)
+                        else -> ReelColors.Dim
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

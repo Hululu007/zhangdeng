@@ -223,6 +223,16 @@ data class HandoffPlayRequest(
     val sentAt: Long = System.currentTimeMillis()
 )
 
+@Serializable
+data class FamilyInviteRequest(
+    val fromDeviceId: String = "",
+    val fromDeviceName: String = "",
+    val fromDeviceType: SyncDeviceType = SyncDeviceType.PHONE,
+    val familyId: String,
+    val familySecret: String,
+    val sentAt: Long = System.currentTimeMillis()
+)
+
 data class SyncApplySummary(
     val historiesAddedOrUpdated: Int = 0,
     val historiesDeleted: Int = 0,
