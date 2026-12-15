@@ -392,7 +392,7 @@ fun TvSettingsScreen(
                         }
                         item {
                             EmptyHint(
-                                "如需将本台电视加入手机或 Pad 已有的家庭组：请在手机/Pad 打开「设置 → 多端同步」，在附近设备中点击本机（${syncState.deviceName.ifBlank { "当前电视" }}）右侧的「邀请入组」，电视弹出确认窗后按遥控器确定即可，无需输入密码。"
+                                "如需将本台电视加入手机或 Pad 已有的家庭组：请在手机/Pad 打开「设置 → 家庭同步组」，在附近设备中点击本机（${syncState.deviceName.ifBlank { "当前电视" }}）右侧的「邀请入组」，电视弹出确认窗后按遥控器确定即可，无需输入密码。"
                             )
                         }
                         if (syncState.familyId.isNotBlank()) {
@@ -546,7 +546,7 @@ fun TvSettingsScreen(
                     fontSize = 26.sp
                 )
                 Text(
-                    text = "打开手机或 Pad 端掌灯 → 我的 → 设置 → 多端同步与备份 → 扫码加入",
+                    text = "打开手机或 Pad 端掌灯 → 我的 → 设置 → 家庭同步组 → 扫码加入",
                     color = ReelColors.BodyText,
                     fontFamily = TvFontFamily,
                     fontSize = 16.sp

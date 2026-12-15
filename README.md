@@ -24,8 +24,8 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.2.15）**：[zhangdeng-v0.2.15-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.15/zhangdeng-v0.2.15-release.apk)（Android 8.0+）
-- **TV 大屏版最新 APK（v0.1.12）**：[zhangdeng-tv-v0.1.12-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.12/zhangdeng-tv-v0.1.12-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
+- **手机 / 平板版最新 APK（v0.2.16）**：[zhangdeng-v0.2.16-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.16/zhangdeng-v0.2.16-release.apk)（Android 8.0+）
+- **TV 大屏版最新 APK（v0.1.13）**：[zhangdeng-tv-v0.1.13-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.13/zhangdeng-tv-v0.1.13-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -60,6 +60,10 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### 手机 / 平板版 v0.2.16 & TV 版 v0.1.13（2026-12-15）
+- **修复手机邀请 TV 入组 `Failed to connect` 问题**：新增 UDP `18961` 单播 + 广播定向邀请双通道兜底（带 `targetDeviceId` 精准定向，绕过国产 TV 防火墙拦截入站 TCP `18960`）；局域网同步强制 `Proxy.NO_PROXY` 绕过系统代理，服务端 `ServerSocket` 启用 `reuseAddress = true`。
+- **手机/平板端「家庭同步组」升级为独立一级设置项**：设置页将「家庭同步组」（实时显示家庭码）与「本地备份与恢复」（`.json` 导出/恢复）拆分为两个并列的独立入口，与 TV 端一级设置结构保持一致。
 
 ### 手机 / 平板版 v0.2.15 & TV 版 v0.1.12（2026-12-15）
 - **局域网一键邀请新设备入组（免扫码、免输密码）**：手机/Pad 在「多端同步 → 附近其他掌灯设备」中点击「邀请入组」，目标 TV/Pad/手机全局弹出高对比度授权确认窗（TV 遥控自动聚焦「同意加入」），按确定即可一键入组并双向同步。
@@ -174,5 +178,5 @@ cd android
 ./gradlew :app-tv:assembleRelease
 ```
 输出 APK 分别位于：
-- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.15-release.apk`
-- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.12-release.apk`
+- 手机 / 平板版：`android/app-phone/build/outputs/apk/release/zhangdeng-v0.2.16-release.apk`
+- TV 大屏版：`android/app-tv/build/outputs/apk/release/zhangdeng-tv-v0.1.13-release.apk`

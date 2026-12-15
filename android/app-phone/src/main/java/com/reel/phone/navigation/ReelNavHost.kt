@@ -261,14 +261,24 @@ fun ReelNavHost() {
                         onOpenSources = { tab -> navController.navigate("sources/$tab") },
                         onOpenHomeSections = { navController.navigate("home_sections") },
                         onOpenTvRemote = { navController.navigate("tv_remote") },
-                        onOpenFamilySync = { navController.navigate("family_sync") }
+                        onOpenFamilySync = { navController.navigate("family_sync") },
+                        onOpenLocalBackup = { navController.navigate("local_backup") }
                     )
                 }
                 composable("family_sync") {
                     FamilySyncScreen(
                         onBack = {
                             if (navController.previousBackStackEntry != null) navController.popBackStack()
-                        }
+                        },
+                        backupOnly = false
+                    )
+                }
+                composable("local_backup") {
+                    FamilySyncScreen(
+                        onBack = {
+                            if (navController.previousBackStackEntry != null) navController.popBackStack()
+                        },
+                        backupOnly = true
                     )
                 }
                 composable("tv_remote") {

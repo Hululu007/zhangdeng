@@ -111,6 +111,7 @@ class LanSyncEngine @Inject constructor(
 
     private val syncHttpClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
+            .proxy(java.net.Proxy.NO_PROXY)
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
@@ -235,21 +236,39 @@ class LanSyncEngine @Inject constructor(
             refreshIdentityState()
             val st = _uiState.value
             require(st.familyId.isNotBlank() && st.familySecret.isNotBlank()) { "请先创建或加入家庭同步组" }
-            val payload = json.encodeToString(
-                FamilyInviteRequest(
-                    fromDeviceId = st.deviceId,
-                    fromDeviceName = st.deviceName.ifBlank { "掌灯设备" },
-                    fromDeviceType = currentDeviceType,
-                    familyId = st.familyId,
-                    familySecret = st.familySecret
-                )
+            val inviteObj = FamilyInviteRequest(
+                fromDeviceId = st.deviceId,
+                fromDeviceName = st.deviceName.ifBlank { "掌灯设备" },
+                fromDeviceType = currentDeviceType,
+                targetDeviceId = peer.deviceId,
+                familyId = st.familyId,
+                familySecret = st.familySecret
             )
-            val req = Request.Builder()
-                .url("http://${peer.host}:${peer.port}/sync/invite")
-                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-            syncHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("对方拒绝或版本不支持邀请（HTTP ${resp.code}）")
+            val payload = json.encodeToString(inviteObj)
+            val tcpRes = runCatching {
+                val req = Request.Builder()
+                    .url("http://${peer.host}:${peer.port}/sync/invite")
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                syncHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("对方拒绝或版本过旧（HTTP ${resp.code}）")
+                }
+            }
+            if (tcpRes.isFailure) {
+                // Fallback: deliver invite over BOTH UDP unicast and UDP broadcast on port 18961
+                // (targetDeviceId ensures only the invited TV/device shows the modal; bypasses TV inbound TCP firewalls)
+                val udpBytes = ("INVITE:" + payload).toByteArray(StandardCharsets.UTF_8)
+                DatagramSocket().use { sock ->
+                    sock.broadcast = true
+                    val unicastTarget = runCatching { InetAddress.getByName(peer.host) }.getOrNull()
+                    val broadcastTarget = InetAddress.getByName("255.255.255.255")
+                    repeat(2) {
+                        if (unicastTarget != null) {
+                            runCatching { sock.send(DatagramPacket(udpBytes, udpBytes.size, unicastTarget, UDP_DISCOVERY_PORT)) }
+                        }
+                        runCatching { sock.send(DatagramPacket(udpBytes, udpBytes.size, broadcastTarget, UDP_DISCOVERY_PORT)) }
+                    }
+                }
             }
             _uiState.value = _uiState.value.copy(lastStatus = "已向 ${peer.deviceName} 发送入组邀请，请在对方设备上点击确认")
         }
@@ -525,7 +544,12 @@ class LanSyncEngine @Inject constructor(
     private fun startHttpServer() {
         serverJob?.cancel()
         serverJob = scope.launch {
-            val srv = runCatching { ServerSocket(PREFERRED_HTTP_PORT) }.getOrElse {
+            val srv = runCatching {
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress("0.0.0.0", PREFERRED_HTTP_PORT))
+                }
+            }.getOrElse {
                 runCatching { ServerSocket(0) }.getOrNull()
             } ?: return@launch
             serverSocket = srv
@@ -665,8 +689,22 @@ class LanSyncEngine @Inject constructor(
                 try {
                     sock.receive(packet)
                     val msg = String(packet.data, 0, packet.length, StandardCharsets.UTF_8).trim()
-                    val beacon = runCatching { json.decodeFromString<SyncBeacon>(msg) }.getOrNull() ?: continue
                     val myId = _uiState.value.deviceId
+                    if (msg.startsWith("INVITE:")) {
+                        val invite = runCatching {
+                            json.decodeFromString<FamilyInviteRequest>(msg.removePrefix("INVITE:"))
+                        }.getOrNull()
+                        if (invite != null &&
+                            invite.familyId.isNotBlank() &&
+                            invite.familySecret.length >= 6 &&
+                            invite.fromDeviceId != myId &&
+                            (invite.targetDeviceId.isBlank() || invite.targetDeviceId == myId)
+                        ) {
+                            _incomingInvite.tryEmit(invite)
+                        }
+                        continue
+                    }
+                    val beacon = runCatching { json.decodeFromString<SyncBeacon>(msg) }.getOrNull() ?: continue
                     if (beacon.deviceId.isBlank() || beacon.deviceId == myId || beacon.port <= 0) continue
                     val host = packet.address?.hostAddress.orEmpty()
                     if (host.isBlank() || host == "127.0.0.1") continue

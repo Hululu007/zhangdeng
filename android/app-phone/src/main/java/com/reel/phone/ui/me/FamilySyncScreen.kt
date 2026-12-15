@@ -179,6 +179,7 @@ class FamilySyncViewModel @Inject constructor(
 @Composable
 fun FamilySyncScreen(
     onBack: () -> Unit,
+    backupOnly: Boolean = false,
     viewModel: FamilySyncViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsState()
@@ -267,31 +268,33 @@ fun FamilySyncScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = ReelColors.Paper)
                 }
                 Text(
-                    text = "多端同步与备份",
+                    text = if (backupOnly) "本地备份与恢复" else "家庭同步组",
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.Bold,
                     fontSize = 21.sp,
                     color = ReelColors.Paper,
                     modifier = Modifier.weight(1f)
                 )
-                val syncSpin = if (state.isSyncing) {
-                    val inf = rememberInfiniteTransition(label = "sync_refresh_spin")
-                    inf.animateFloat(
-                        initialValue = 0f,
-                        targetValue = 360f,
-                        animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Restart),
-                        label = "sync_refresh_angle"
-                    ).value
-                } else {
-                    0f
-                }
-                IconButton(onClick = viewModel::refreshDiscovery) {
-                    Icon(
-                        Icons.Default.Refresh,
-                        contentDescription = "刷新局域网设备",
-                        tint = ReelColors.Lamp,
-                        modifier = Modifier.graphicsLayer { rotationZ = syncSpin }
-                    )
+                if (!backupOnly) {
+                    val syncSpin = if (state.isSyncing) {
+                        val inf = rememberInfiniteTransition(label = "sync_refresh_spin")
+                        inf.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 360f,
+                            animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Restart),
+                            label = "sync_refresh_angle"
+                        ).value
+                    } else {
+                        0f
+                    }
+                    IconButton(onClick = viewModel::refreshDiscovery) {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "刷新局域网设备",
+                            tint = ReelColors.Lamp,
+                            modifier = Modifier.graphicsLayer { rotationZ = syncSpin }
+                        )
+                    }
                 }
             }
 
@@ -303,6 +306,7 @@ fun FamilySyncScreen(
                     .widthIn(max = 720.dp)
                     .align(Alignment.CenterHorizontally)
             ) {
+                if (!backupOnly) {
                 // 1. Family group card
                 item {
                     Surface(
@@ -554,6 +558,8 @@ fun FamilySyncScreen(
                 }
 
                 // 3. Local JSON backup & restore
+                } // end if (!backupOnly)
+                if (backupOnly) {
                 item {
                     Text(
                         text = "本地完整备份与防丢恢复",
@@ -604,6 +610,7 @@ fun FamilySyncScreen(
                         }
                     }
                 }
+                } // end if (backupOnly)
             }
         }
     }

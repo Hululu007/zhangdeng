@@ -228,6 +228,7 @@ data class FamilyInviteRequest(
     val fromDeviceId: String = "",
     val fromDeviceName: String = "",
     val fromDeviceType: SyncDeviceType = SyncDeviceType.PHONE,
+    val targetDeviceId: String = "",
     val familyId: String,
     val familySecret: String,
     val sentAt: Long = System.currentTimeMillis()
