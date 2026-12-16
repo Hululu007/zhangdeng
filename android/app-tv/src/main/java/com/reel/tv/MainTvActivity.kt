@@ -26,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -133,13 +134,8 @@ class MainTvActivity : ComponentActivity() {
 
         setContent {
             ReelTheme {
-                var pendingInvite by remember { mutableStateOf<com.reel.core.data.sync.FamilyInviteRequest?>(null) }
+                val pendingInvite by lanSyncEngine.pendingIncomingInvite.collectAsState()
                 val tvScope = rememberCoroutineScope()
-                LaunchedEffect(Unit) {
-                    lanSyncEngine.incomingInvite.collect { invite ->
-                        pendingInvite = invite
-                    }
-                }
                 LaunchedEffect(Unit) {
                     lanSyncEngine.incomingHandoff.collect { req ->
                         repository.saveWatchProgress(
@@ -192,7 +188,7 @@ class MainTvActivity : ComponentActivity() {
                             kotlinx.coroutines.delay(120L)
                             runCatching { acceptFocus.requestFocus() }
                         }
-                        androidx.compose.ui.window.Dialog(onDismissRequest = { pendingInvite = null }) {
+                        androidx.compose.ui.window.Dialog(onDismissRequest = { lanSyncEngine.consumeIncomingInvite() }) {
                             Column(
                                 modifier = Modifier
                                     .width(540.dp)
@@ -222,14 +218,14 @@ class MainTvActivity : ComponentActivity() {
                                 ) {
                                     com.reel.tv.ui.components.TvActionButton(
                                         text = "拒绝",
-                                        onClick = { pendingInvite = null }
+                                        onClick = { lanSyncEngine.consumeIncomingInvite() }
                                     )
                                     com.reel.tv.ui.components.TvActionButton(
                                         text = "同意加入",
                                         primary = true,
                                         modifier = Modifier.focusRequester(acceptFocus),
                                         onClick = {
-                                            pendingInvite = null
+                                            lanSyncEngine.consumeIncomingInvite()
                                             tvScope.launch {
                                                 lanSyncEngine.acceptIncomingInvite(invite)
                                                     .onSuccess { summary ->

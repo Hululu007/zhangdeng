@@ -30,7 +30,8 @@ data class SyncBeacon(
     val deviceName: String,
     val deviceType: SyncDeviceType,
     val familyId: String,
-    val port: Int
+    val port: Int,
+    val pendingInviteTargets: List<String> = emptyList()
 )
 
 @Serializable

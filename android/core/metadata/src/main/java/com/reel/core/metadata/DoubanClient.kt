@@ -27,6 +27,9 @@ class DoubanClient @Inject constructor(
             return url
                 .replace("/view/photo/s_ratio_poster/", "/view/photo/l_ratio_poster/")
                 .replace("/view/photo/m_ratio_poster/", "/view/photo/l_ratio_poster/")
+                .replace("/view/photo/sqxs/", "/view/photo/l_ratio_poster/")
+                .replace("/view/subject/s/", "/view/subject/l/")
+                .replace("/view/subject/m/", "/view/subject/l/")
         }
     }
 
@@ -84,9 +87,9 @@ class DoubanClient @Inject constructor(
      * and upgrades s_ratio_poster -> l_ratio_poster.
      */
     suspend fun findHdPoster(title: String, year: Int? = null): String? = withContext(Dispatchers.IO) {
-        val clean = title.trim()
-        if (clean.length < 2) return@withContext null
-        val encoded = runCatching { URLEncoder.encode(clean, "UTF-8") }.getOrNull() ?: return@withContext null
+        val cleaned = TitleCleaner.clean(title).title.ifBlank { title.trim() }
+        if (cleaned.length < 2) return@withContext null
+        val encoded = runCatching { URLEncoder.encode(cleaned, "UTF-8") }.getOrNull() ?: return@withContext null
         val req = Request.Builder()
             .url("https://movie.douban.com/j/subject_suggest?q=$encoded")
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
@@ -98,7 +101,7 @@ class DoubanClient @Inject constructor(
                 val body = resp.body?.string().orEmpty()
                 if (!body.startsWith("[")) return@withContext null
                 val arr = json.parseToJsonElement(body).jsonArray
-                val targetNorm = normalizeForMatch(clean)
+                val targetNorm = normalizeForMatch(cleaned)
                 var bestImg: String? = null
                 var bestScore = -1
                 for (el in arr) {

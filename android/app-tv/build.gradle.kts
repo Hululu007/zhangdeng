@@ -22,8 +22,8 @@ android {
         applicationId = "com.reel.tv"
         minSdk = 21
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.1.13"
+        versionCode = 15
+        versionName = "0.1.14"
         multiDexEnabled = true
         buildConfigField("String", "TMDB_API_KEY", "\"$tmdbApiKey\"")
     }

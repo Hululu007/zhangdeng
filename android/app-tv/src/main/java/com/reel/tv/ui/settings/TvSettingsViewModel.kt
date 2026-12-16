@@ -44,6 +44,7 @@ data class TvSettingsUiState(
     val deviceAudioSummary: String = "",
     val deviceOsSummary: String = "",
     val cacheSizeText: String = "0.0 MB",
+    val localBackupSummary: String = "尚未创建本地备份",
     val statusMessage: String = "",
     val pendingUpdate: TvReleaseInfo? = null,
     val downloadProgress: Int? = null
@@ -109,6 +110,7 @@ class TvSettingsViewModel @Inject constructor(
     private val updateFlow = MutableStateFlow<TvReleaseInfo?>(null)
     private val progressFlow = MutableStateFlow<Int?>(null)
     private val cacheSizeFlow = MutableStateFlow(computeCacheSizeText(appContext))
+    private val localBackupSummaryFlow = MutableStateFlow(describeLocalBackup(appContext))
     private val importSuccessCounter = MutableStateFlow(0)
     val importCompletedTick: StateFlow<Int> = importSuccessCounter
 
@@ -128,7 +130,9 @@ class TvSettingsViewModel @Inject constructor(
             listOf(a, b, c, d, e)
         },
         prefs.tvHomeSectionPrefs,
-        combine(statusFlow, updateFlow, progressFlow, cacheSizeFlow) { s, u, p, c -> listOf(s, u, p, c) }
+        combine(statusFlow, updateFlow, progressFlow, cacheSizeFlow, localBackupSummaryFlow) { s, u, p, c, b ->
+            listOf(s, u, p, c, b)
+        }
     ) { (vods, lives, activeLive), flags, sections, meta ->
         TvSettingsUiState(
             vodConfigs = vods,
@@ -143,6 +147,7 @@ class TvSettingsViewModel @Inject constructor(
             deviceAudioSummary = audioSummary,
             deviceOsSummary = osSummary,
             cacheSizeText = meta[3] as String,
+            localBackupSummary = meta[4] as String,
             statusMessage = meta[0] as String,
             pendingUpdate = meta[1] as TvReleaseInfo?,
             downloadProgress = meta[2] as Int?
@@ -234,6 +239,71 @@ class TvSettingsViewModel @Inject constructor(
         }.onFailure { err ->
             statusFlow.value = "推送失败：${err.message ?: "未知错误"}"
         }
+    }
+
+    fun exportLocalBackup() = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        statusFlow.value = "正在导出本地备份..."
+        runCatching {
+            val json = lanSyncEngine.exportBackupJson()
+            val file = resolveBackupFile(appContext)
+            file.parentFile?.mkdirs()
+            file.writeText(json, Charsets.UTF_8)
+            localBackupSummaryFlow.value = describeLocalBackup(appContext)
+            statusFlow.value = "已导出备份至 ${file.name}（包含观看历史、追剧、影视源与板块）"
+        }.onFailure { err ->
+            statusFlow.value = "导出备份失败：${err.message ?: "存储不可写"}"
+        }
+    }
+
+    fun restoreLocalBackup() = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val file = resolveBackupFile(appContext)
+        if (!file.exists() || file.length() <= 0L) {
+            statusFlow.value = "未找到本地备份文件，请先点击「立即导出备份」"
+            return@launch
+        }
+        statusFlow.value = "正在从本地备份恢复..."
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+        if (raw.isNullOrBlank()) {
+            statusFlow.value = "恢复失败：备份文件为空或无法读取"
+            return@launch
+        }
+        lanSyncEngine.importBackupJson(raw)
+            .onSuccess { summary ->
+                if (summary.sourcesAddedOrUpdated > 0) {
+                    repo.launchHomeRefreshInBackground(BuildConfig.TMDB_API_KEY, forceRestart = true)
+                }
+                statusFlow.value = if (summary.totalChanges > 0) {
+                    "已从本地备份恢复 ${summary.totalChanges} 项数据"
+                } else {
+                    "本地数据已是最新，无需重复恢复"
+                }
+            }
+            .onFailure { err ->
+                statusFlow.value = "恢复失败：${err.message ?: "备份格式无效"}"
+            }
+    }
+
+    private fun resolveBackupFile(context: Context): File {
+        val candidates = listOfNotNull(
+            context.getExternalFilesDir("backups"),
+            File(context.filesDir, "backups")
+        )
+        for (dir in candidates) {
+            val ok = runCatching {
+                if (!dir.exists()) dir.mkdirs()
+                dir.exists() && dir.isDirectory && dir.canWrite()
+            }.getOrDefault(false)
+            if (ok) return File(dir, "lamplit-tv-backup.json")
+        }
+        return File(File(context.filesDir, "backups"), "lamplit-tv-backup.json")
+    }
+
+    private fun describeLocalBackup(context: Context): String {
+        val f = resolveBackupFile(context)
+        if (!f.exists() || f.length() <= 0L) return "尚未创建本地备份"
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA)
+        val kb = (f.length() / 1024L).coerceAtLeast(1L)
+        return "最近备份：${fmt.format(java.util.Date(f.lastModified()))}（${kb} KB）\n路径：${f.absolutePath}"
     }
 
     fun clearStatus() {

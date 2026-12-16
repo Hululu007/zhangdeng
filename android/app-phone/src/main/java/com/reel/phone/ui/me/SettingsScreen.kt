@@ -309,20 +309,11 @@ fun SettingsScreen(
                 }
                 item {
                     SettingsRowCard(
-                        icon = Icons.Default.Sync,
-                        title = "本地备份与恢复",
-                        detail = "导出 / 恢复 .json",
-                        onClick = onOpenLocalBackup,
-                        modifier = Modifier.lamplitStaggeredEntrance(2)
-                    )
-                }
-                item {
-                    SettingsRowCard(
                         icon = Icons.Default.Tv,
                         title = "连接掌灯 TV",
                         detail = "扫码配置与同步源",
                         onClick = onOpenTvRemote,
-                        modifier = Modifier.lamplitStaggeredEntrance(3)
+                        modifier = Modifier.lamplitStaggeredEntrance(2)
                     )
                 }
                 item {
@@ -331,7 +322,7 @@ fun SettingsScreen(
                         title = "TMDB 设置",
                         detail = if (state.tmdbConfigured) "已设置" else "未设置",
                         onClick = { onOpenSources(1) },
-                        modifier = Modifier.lamplitStaggeredEntrance(4)
+                        modifier = Modifier.lamplitStaggeredEntrance(3)
                     )
                 }
                 item {
@@ -340,6 +331,15 @@ fun SettingsScreen(
                         title = "首页板块设置",
                         detail = "已开启 ${state.enabledHomeSectionCount} 个",
                         onClick = onOpenHomeSections,
+                        modifier = Modifier.lamplitStaggeredEntrance(4)
+                    )
+                }
+                item {
+                    SettingsRowCard(
+                        icon = Icons.Default.Sync,
+                        title = "本地备份与恢复",
+                        detail = "导出 / 恢复 .json",
+                        onClick = onOpenLocalBackup,
                         modifier = Modifier.lamplitStaggeredEntrance(5)
                     )
                 }

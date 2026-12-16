@@ -277,26 +277,14 @@ class HomeAggregator @Inject constructor(
         for ((mergeKey, rawEntries) in grouped) {
             val entries = rawEntries.sortedWith(compareBy<SourceEntryEntity> { it.siteKey }.thenBy { it.vodId })
             val primary = entries.first()
-            val kind = inferKind(primary.rawCategory, primary.remarks)
-            val keyRes = MergeKeyBuilder.build(primary.rawTitle, primary.year, kind, primary.siteKey, primary.vodId)
-            val cat = CategoryMapper.classify(primary.rawCategory, primary.region, kind, primary.rawTitle)
-
-            // Normalized hits signal (0..1) + cross-source appearance weight
-            val avgNormHits = entries.map { e ->
-                val maxH = maxHitsBySite[e.siteKey] ?: 1L
-                if (e.sourceHits > 0L) ln(1.0 + e.sourceHits) / ln(1.0 + maxH) else 0.35
-            }.average()
-            val distinctSites = entries.map { it.siteKey }.distinct().size
-            val crossSourceBoost = 1.0 + 0.45 * (distinctSites - 1)
-            val hotScore = avgNormHits * crossSourceBoost
+            val allRawCategories = entries.map { it.rawCategory }.filter { it.isNotBlank() }.distinct().joinToString(" ")
+            val allRegions = entries.map { it.region }.filter { it.isNotBlank() }.distinct().joinToString(" ")
+            val allRemarks = entries.map { it.remarks }.filter { it.isNotBlank() }.distinct().joinToString(" ")
 
             val routes = homeDao.getRoutesForFilm(mergeKey)
-            val directCandidateSiteKeys = routes.filter { it.routeType == RouteType.DIRECT.name }.map { it.siteKey }.toSet()
-            val nonCloudSiteKeys = routes.filter { it.routeType != RouteType.CLOUD_DRIVE.name }.map { it.siteKey }.toSet()
-            val isCloudOnly = routes.isNotEmpty() && nonCloudSiteKeys.isEmpty()
-
-            val records = playabilityByFilm[mergeKey].orEmpty()
-            val (playableCount, confidence) = computePlayabilityScore(directCandidateSiteKeys, records)
+            val maxEpCount = routes.maxOfOrNull { r ->
+                runCatching { json.decodeFromString<List<com.reel.core.model.Episode>>(r.episodesJson).size }.getOrDefault(0)
+            } ?: 0
 
             val existing = homeDao.getFilm(mergeKey)
             val classificationInputs = entries.map { e ->
@@ -313,6 +301,43 @@ class HomeAggregator @Inject constructor(
                 tmdbMediaKind = existingMediaKind,
                 entries = classificationInputs
             )
+            val anyEntryAnime = entries.any { e ->
+                CategoryMapper.isAnimeOrDonghua(e.rawCategory, e.rawTitle) ||
+                    siteProfiles[e.siteKey]?.verticalKind == com.reel.core.model.ContentKind.ANIME
+            }
+            val inferredKind = inferKind(allRawCategories.ifBlank { primary.rawCategory }, allRemarks.ifBlank { primary.remarks }, maxEpCount)
+            val kind = when {
+                existing?.tmdbId != null && existingMediaKind != null -> existingMediaKind
+                anyEntryAnime || contentClass.kind == com.reel.core.model.ContentKind.ANIME -> com.reel.core.model.MediaKind.ANIME
+                contentClass.kind == com.reel.core.model.ContentKind.VARIETY -> com.reel.core.model.MediaKind.VARIETY
+                contentClass.kind == com.reel.core.model.ContentKind.DOCUMENTARY -> com.reel.core.model.MediaKind.DOCUMENTARY
+                contentClass.kind == com.reel.core.model.ContentKind.MOVIE && maxEpCount <= 1 && !hasMultiEpisodeRemarks(allRemarks) -> com.reel.core.model.MediaKind.MOVIE
+                contentClass.kind == com.reel.core.model.ContentKind.TV -> com.reel.core.model.MediaKind.SERIES
+                else -> inferredKind
+            }
+            val keyRes = MergeKeyBuilder.build(primary.rawTitle, primary.year, kind, primary.siteKey, primary.vodId)
+            val cat = CategoryMapper.classify(
+                rawCategory = allRawCategories.ifBlank { primary.rawCategory },
+                region = allRegions.ifBlank { primary.region },
+                kind = kind,
+                title = keyRes.cleanedTitle
+            )
+
+            // Normalized hits signal (0..1) + cross-source appearance weight
+            val avgNormHits = entries.map { e ->
+                val maxH = maxHitsBySite[e.siteKey] ?: 1L
+                if (e.sourceHits > 0L) ln(1.0 + e.sourceHits) / ln(1.0 + maxH) else 0.35
+            }.average()
+            val distinctSites = entries.map { it.siteKey }.distinct().size
+            val crossSourceBoost = 1.0 + 0.45 * (distinctSites - 1)
+            val hotScore = avgNormHits * crossSourceBoost
+
+            val directCandidateSiteKeys = routes.filter { it.routeType == RouteType.DIRECT.name }.map { it.siteKey }.toSet()
+            val nonCloudSiteKeys = routes.filter { it.routeType != RouteType.CLOUD_DRIVE.name }.map { it.siteKey }.toSet()
+            val isCloudOnly = routes.isNotEmpty() && nonCloudSiteKeys.isEmpty()
+
+            val records = playabilityByFilm[mergeKey].orEmpty()
+            val (playableCount, confidence) = computePlayabilityScore(directCandidateSiteKeys, records)
             val isBilibiliOnly = entries.all { e ->
                 val meta = "${e.siteKey} ${e.siteName} ${e.rawCategory} ${e.rawPosterUrl.orEmpty()}"
                 CategoryMapper.isBilibiliText(meta)
@@ -326,9 +351,6 @@ class HomeAggregator @Inject constructor(
             val matchesKnownShortDramaTitle = sourceAggregator.normalizeKey(keyRes.cleanedTitle) in knownShortDramaTitles
             // Merged single-file short dramas (e.g. 量子/Type 3 short dramas) have remarks="已完结" with 1 single episode
             // (real TV series have multiple episodes; real movies have HD/TC/正片 instead of 已完结).
-            val maxEpCount = routes.maxOfOrNull { r ->
-                runCatching { json.decodeFromString<List<com.reel.core.model.Episode>>(r.episodesJson).size }.getOrDefault(0)
-            } ?: 0
             val isSingleEpisodeCompletedShortDrama = existing?.tmdbId == null &&
                 maxEpCount == 1 &&
                 entries.any { it.remarks.trim() == "已完结" || it.remarks.trim() == "完结" || it.remarks.trim() == "全集" } &&
@@ -337,7 +359,7 @@ class HomeAggregator @Inject constructor(
                     com.reel.core.model.ContentKind.VARIETY,
                     com.reel.core.model.ContentKind.ANIME
                 )
-            val effectiveShortDrama = !isBilibiliOnly && (
+            val effectiveShortDrama = !isBilibiliOnly && !anyEntryAnime && (
                 fromDedicatedShortDramaSite ||
                     anyEntryShortDrama ||
                     matchesKnownShortDramaTitle ||
@@ -345,12 +367,21 @@ class HomeAggregator @Inject constructor(
                     (contentClass.kind == com.reel.core.model.ContentKind.SHORT_DRAMA) ||
                     cat.isShortDrama
                 )
-            val effectiveContentKind = if (effectiveShortDrama) {
-                com.reel.core.model.ContentKind.SHORT_DRAMA
-            } else {
-                contentClass.kind
+            val effectiveContentKind = when {
+                effectiveShortDrama -> com.reel.core.model.ContentKind.SHORT_DRAMA
+                anyEntryAnime -> com.reel.core.model.ContentKind.ANIME
+                else -> contentClass.kind
             }
-            val effectiveUnifiedCategory = if (effectiveShortDrama) "短剧漫剧" else cat.unifiedCategory
+            val effectiveUnifiedCategory = when {
+                effectiveShortDrama -> "短剧漫剧"
+                effectiveContentKind == com.reel.core.model.ContentKind.ANIME -> "动漫"
+                effectiveContentKind == com.reel.core.model.ContentKind.VARIETY -> "综艺"
+                effectiveContentKind == com.reel.core.model.ContentKind.DOCUMENTARY -> "纪录片"
+                !effectiveContentKind.hotListEligible && effectiveContentKind != com.reel.core.model.ContentKind.UNKNOWN -> "其他"
+                kind == com.reel.core.model.MediaKind.MOVIE && cat.unifiedCategory == "国产剧" -> "国产电影"
+                kind == com.reel.core.model.MediaKind.SERIES && cat.unifiedCategory == "国产电影" -> "国产剧"
+                else -> cat.unifiedCategory
+            }
             val newRemarks = entries.firstOrNull { it.remarks.isNotBlank() }?.remarks.orEmpty()
             val firstSeenAt = HotRankingPolicy.resolveFirstSeenAt(existing?.firstSeenAt, now)
             val remarksChangedAt = HotRankingPolicy.resolveRemarksChangedAt(
@@ -437,6 +468,15 @@ class HomeAggregator @Inject constructor(
             tmdbRating = updatedRating,
             now = now
         )
+        val updatedUnifiedCategory = when {
+            existing.isShortDrama -> existing.unifiedCategory
+            contentClass.kind == com.reel.core.model.ContentKind.ANIME -> "动漫"
+            contentClass.kind == com.reel.core.model.ContentKind.VARIETY -> "综艺"
+            contentClass.kind == com.reel.core.model.ContentKind.DOCUMENTARY -> "纪录片"
+            enriched.kind == com.reel.core.model.MediaKind.MOVIE && existing.unifiedCategory == "国产剧" -> "国产电影"
+            enriched.kind == com.reel.core.model.MediaKind.SERIES && existing.unifiedCategory == "国产电影" -> "国产剧"
+            else -> existing.unifiedCategory
+        }
         val updated = existing.copy(
             tmdbId = tmdbId,
             tmdbRating = updatedRating,
@@ -444,6 +484,7 @@ class HomeAggregator @Inject constructor(
             backdropUrl = enriched.backdropUrl ?: existing.backdropUrl,
             synopsis = enriched.synopsis.ifBlank { existing.synopsis },
             kind = enriched.kind.name,
+            unifiedCategory = updatedUnifiedCategory,
             contentKind = contentClass.kind.name,
             contentKindSignal = contentClass.signal.name,
             contentKindReason = contentClass.reason,
@@ -576,19 +617,40 @@ class HomeAggregator @Inject constructor(
             return playableCount to (bestConfidence * multiSourceBonus)
         }
 
-        private fun inferKind(rawCategory: String, remarks: String = ""): com.reel.core.model.MediaKind = when {
-            rawCategory.contains("动漫") || rawCategory.contains("动画") -> com.reel.core.model.MediaKind.ANIME
+        private val MULTI_EP_REMARKS_REGEX = Regex("(?:第|更新至|全|共)\\s*\\d+\\s*集|更新至\\s*\\d+|全\\s*\\d+\\s*集")
+
+        private fun hasMultiEpisodeRemarks(remarks: String): Boolean =
+            MULTI_EP_REMARKS_REGEX.containsMatchIn(remarks)
+
+        private fun inferKind(
+            rawCategory: String,
+            remarks: String = "",
+            maxEpCount: Int = 0
+        ): com.reel.core.model.MediaKind = when {
+            CategoryMapper.isAnimeOrDonghua(rawCategory) -> com.reel.core.model.MediaKind.ANIME
             rawCategory.contains("综艺") -> com.reel.core.model.MediaKind.VARIETY
-            rawCategory.contains("纪录") -> com.reel.core.model.MediaKind.DOCUMENTARY
-            rawCategory.contains("剧") || remarks.contains("集") || remarks.contains("完结") -> com.reel.core.model.MediaKind.SERIES
+            rawCategory.contains("纪录") || rawCategory.contains("记录片") -> com.reel.core.model.MediaKind.DOCUMENTARY
+            // Check explicit movie categories ("剧情片", "喜剧片", "动作片", "电影") BEFORE checking generic "剧"!
+            CategoryMapper.isExplicitMovieCategory(rawCategory) && maxEpCount <= 1 && !hasMultiEpisodeRemarks(remarks) ->
+                com.reel.core.model.MediaKind.MOVIE
+            CategoryMapper.isExplicitSeriesCategory(rawCategory) || maxEpCount >= 2 || hasMultiEpisodeRemarks(remarks) ->
+                com.reel.core.model.MediaKind.SERIES
             else -> com.reel.core.model.MediaKind.MOVIE
         }
 
         fun isHighResPoster(url: String?): Boolean {
             if (url.isNullOrBlank()) return false
             val u = url.lowercase()
+            // Reject known small-thumbnail resize variants even on major CDNs
+            if (u.contains("s_ratio_poster") || u.contains("m_ratio_poster") ||
+                u.contains("/subject/s/") || u.contains("/subject/m/") ||
+                u.contains("_180_") || u.contains("_195_") || u.contains("_220_") || u.contains("_260_") ||
+                u.contains("/220") || u.contains("/260") || u.contains("w=180") || u.contains("w=200")
+            ) {
+                return false
+            }
             return u.contains("image.tmdb.org") ||
-                (u.contains("doubanio.com") && u.contains("l_ratio_poster")) ||
+                (u.contains("doubanio.com") && (u.contains("l_ratio_poster") || u.contains("/subject/l/"))) ||
                 u.contains("iqiyipic.com") ||
                 u.contains("gtimg.com") ||
                 u.contains("ykimg.com")

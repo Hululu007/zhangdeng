@@ -2,6 +2,7 @@ package com.reel.core.data.sync
 
 import android.content.Context
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
 import com.reel.core.database.dao.HistoryDao
@@ -88,14 +89,19 @@ class LanSyncEngine @Inject constructor(
     private val _incomingHandoff = MutableSharedFlow<HandoffPlayRequest>(extraBufferCapacity = 4)
     val incomingHandoff: SharedFlow<HandoffPlayRequest> = _incomingHandoff.asSharedFlow()
 
-    private val _incomingInvite = MutableSharedFlow<FamilyInviteRequest>(extraBufferCapacity = 2)
+    private val _incomingInvite = MutableSharedFlow<FamilyInviteRequest>(extraBufferCapacity = 4)
     val incomingInvite: SharedFlow<FamilyInviteRequest> = _incomingInvite.asSharedFlow()
+
+    private val _pendingIncomingInvite = MutableStateFlow<FamilyInviteRequest?>(null)
+    val pendingIncomingInvite: StateFlow<FamilyInviteRequest?> = _pendingIncomingInvite.asStateFlow()
 
     private val _sourcesChangedTick = MutableStateFlow(0)
     val sourcesChangedTick: StateFlow<Int> = _sourcesChangedTick.asStateFlow()
 
     private val peersMap = ConcurrentHashMap<String, SyncPeer>()
     private val knownFamilyPeersMap = ConcurrentHashMap<String, SyncPeer>()
+    private val outgoingPendingInvites = ConcurrentHashMap<String, FamilyInviteRequest>()
+    private val seenInviteKeys = ConcurrentHashMap<String, Long>()
     @Volatile private var knownPeersLoadedForFamily: String? = null
     private val syncMutex = Mutex()
 
@@ -103,11 +109,13 @@ class LanSyncEngine @Inject constructor(
     @Volatile private var currentDeviceType: SyncDeviceType = SyncDeviceType.PHONE
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var udpListenSocket: DatagramSocket? = null
+    @Volatile private var multicastLock: WifiManager.MulticastLock? = null
     @Volatile private var lastBackgroundSyncAt: Long = 0L
 
     private var serverJob: Job? = null
     private var udpListenJob: Job? = null
     private var udpBeaconJob: Job? = null
+    private var invitePollJob: Job? = null
 
     private val syncHttpClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
@@ -129,10 +137,12 @@ class LanSyncEngine @Inject constructor(
             return
         }
         running = true
+        acquireMulticastLock()
         scope.launch {
             refreshIdentityState()
             startHttpServer()
             startUdpDiscovery()
+            startInvitePullLoop()
             delay(800L)
             requestSilentSync()
         }
@@ -143,10 +153,53 @@ class LanSyncEngine @Inject constructor(
         serverJob?.cancel()
         udpListenJob?.cancel()
         udpBeaconJob?.cancel()
+        invitePollJob?.cancel()
         runCatching { serverSocket?.close() }
         runCatching { udpListenSocket?.close() }
+        releaseMulticastLock()
         serverSocket = null
         udpListenSocket = null
+    }
+
+    private fun acquireMulticastLock() {
+        runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            if (multicastLock == null) {
+                multicastLock = wm.createMulticastLock("lamplit_lan_sync").apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (multicastLock?.isHeld == false) {
+                multicastLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        runCatching {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        }
+        multicastLock = null
+    }
+
+    fun consumeIncomingInvite() {
+        _pendingIncomingInvite.value = null
+    }
+
+    private fun deliverIncomingInvite(invite: FamilyInviteRequest) {
+        val myId = _uiState.value.deviceId
+        if (invite.familyId.isBlank() || invite.familySecret.length < 6) return
+        if (invite.fromDeviceId == myId) return
+        if (invite.targetDeviceId.isNotBlank() && myId.isNotBlank() && invite.targetDeviceId != myId) return
+        if (_uiState.value.familyId == invite.familyId) return
+        val key = "${invite.fromDeviceId}|${invite.familyId}|${invite.sentAt}"
+        val now = System.currentTimeMillis()
+        seenInviteKeys.entries.removeIf { now - it.value > 180_000L }
+        if (seenInviteKeys.putIfAbsent(key, now) != null) return
+        _pendingIncomingInvite.value = invite
+        _incomingInvite.tryEmit(invite)
     }
 
     suspend fun refreshIdentityState() {
@@ -245,6 +298,7 @@ class LanSyncEngine @Inject constructor(
                 familySecret = st.familySecret
             )
             val payload = json.encodeToString(inviteObj)
+            outgoingPendingInvites[peer.deviceId] = inviteObj
             val tcpRes = runCatching {
                 val req = Request.Builder()
                     .url("http://${peer.host}:${peer.port}/sync/invite")
@@ -254,23 +308,29 @@ class LanSyncEngine @Inject constructor(
                     if (!resp.isSuccessful) error("对方拒绝或版本过旧（HTTP ${resp.code}）")
                 }
             }
-            if (tcpRes.isFailure) {
-                // Fallback: deliver invite over BOTH UDP unicast and UDP broadcast on port 18961
-                // (targetDeviceId ensures only the invited TV/device shows the modal; bypasses TV inbound TCP firewalls)
+            if (tcpRes.isSuccess) {
+                outgoingPendingInvites.remove(peer.deviceId)
+                _uiState.value = _uiState.value.copy(lastStatus = "已向 ${peer.deviceName} 发送入组邀请，请在对方设备上点击确认")
+            } else {
+                // Multi-channel fallback for TVs/routers blocking inbound TCP (e.g. K950):
+                // 1) Bound Wi-Fi UDP unicast + subnet broadcast + 255.255.255.255
+                // 2) Immediate SyncBeacon carrying pendingInviteTargets so TV reverse-pulls via outbound TCP GET /sync/pending-invite
                 val udpBytes = ("INVITE:" + payload).toByteArray(StandardCharsets.UTF_8)
-                DatagramSocket().use { sock ->
-                    sock.broadcast = true
-                    val unicastTarget = runCatching { InetAddress.getByName(peer.host) }.getOrNull()
-                    val broadcastTarget = InetAddress.getByName("255.255.255.255")
-                    repeat(2) {
-                        if (unicastTarget != null) {
-                            runCatching { sock.send(DatagramPacket(udpBytes, udpBytes.size, unicastTarget, UDP_DISCOVERY_PORT)) }
-                        }
-                        runCatching { sock.send(DatagramPacket(udpBytes, udpBytes.size, broadcastTarget, UDP_DISCOVERY_PORT)) }
+                sendUdpPayloadMultiTarget(udpBytes, extraUnicastHost = peer.host)
+                broadcastBeaconOnce(extraUnicastHost = peer.host)
+                // Short background redelivery window (12s) while outgoingPendingInvites remains pullable for 90s
+                scope.launch {
+                    repeat(4) {
+                        delay(3_000L)
+                        val stillPending = outgoingPendingInvites[peer.deviceId]
+                        val peerJoined = peersMap[peer.deviceId]?.familyId == st.familyId
+                        if (stillPending == null || peerJoined) return@launch
+                        sendUdpPayloadMultiTarget(udpBytes, extraUnicastHost = peer.host)
+                        broadcastBeaconOnce(extraUnicastHost = peer.host)
                     }
                 }
+                _uiState.value = _uiState.value.copy(lastStatus = "已向 ${peer.deviceName} 推送入组邀请，请在电视上点击确认（如未弹出请稍候 3~5 秒）")
             }
-            _uiState.value = _uiState.value.copy(lastStatus = "已向 ${peer.deviceName} 发送入组邀请，请在对方设备上点击确认")
         }
     }
 
@@ -573,6 +633,7 @@ class LanSyncEngine @Inject constructor(
             if (parts.size < 2) return
             val method = parts[0].uppercase()
             val path = parts[1].substringBefore("?")
+            val queryStr = parts[1].substringAfter("?", "")
 
             val headers = LinkedHashMap<String, String>()
             while (true) {
@@ -599,8 +660,29 @@ class LanSyncEngine @Inject constructor(
 
             val st = _uiState.value
             if (method == "GET" && path == "/sync/ping") {
-                val beacon = SyncBeacon(st.deviceId, st.deviceName, currentDeviceType, st.familyId, st.serverPort)
+                val beacon = SyncBeacon(st.deviceId, st.deviceName, currentDeviceType, st.familyId, st.serverPort, activePendingInviteTargets())
                 writeHttpResponse(sock, 200, json.encodeToString(beacon))
+                return
+            }
+
+            // Reverse-pull endpoint: allows TV/devices whose inbound TCP/UDP is blocked to pull queued invites via outbound HTTP
+            if (method == "GET" && path == "/sync/pending-invite") {
+                val reqDevId = queryStr.split("&")
+                    .mapNotNull { kv ->
+                        val idx = kv.indexOf('=')
+                        if (idx > 0) kv.substring(0, idx) to Uri.decode(kv.substring(idx + 1)) else null
+                    }
+                    .firstOrNull { it.first == "deviceId" }
+                    ?.second
+                    .orEmpty()
+                val now = System.currentTimeMillis()
+                outgoingPendingInvites.entries.removeIf { now - it.value.sentAt > 90_000L }
+                val pending = if (reqDevId.isNotBlank()) outgoingPendingInvites.remove(reqDevId) else null
+                if (pending != null) {
+                    writeHttpResponse(sock, 200, json.encodeToString(pending))
+                } else {
+                    writeHttpResponse(sock, 200, """{"pending":false}""")
+                }
                 return
             }
 
@@ -617,7 +699,7 @@ class LanSyncEngine @Inject constructor(
                     writeHttpResponse(sock, 400, """{"error":"bad_invite"}""")
                     return
                 }
-                _incomingInvite.tryEmit(invite)
+                deliverIncomingInvite(invite)
                 writeHttpResponse(sock, 200, """{"ok":true}""")
                 return
             }
@@ -694,13 +776,8 @@ class LanSyncEngine @Inject constructor(
                         val invite = runCatching {
                             json.decodeFromString<FamilyInviteRequest>(msg.removePrefix("INVITE:"))
                         }.getOrNull()
-                        if (invite != null &&
-                            invite.familyId.isNotBlank() &&
-                            invite.familySecret.length >= 6 &&
-                            invite.fromDeviceId != myId &&
-                            (invite.targetDeviceId.isBlank() || invite.targetDeviceId == myId)
-                        ) {
-                            _incomingInvite.tryEmit(invite)
+                        if (invite != null) {
+                            deliverIncomingInvite(invite)
                         }
                         continue
                     }
@@ -726,6 +803,9 @@ class LanSyncEngine @Inject constructor(
                             persistKnownFamilyPeersAsync()
                         }
                     }
+                    if (myId.isNotBlank() && myId in beacon.pendingInviteTargets) {
+                        scope.launch { pullPendingInviteFromPeer(host, beacon.port, myId) }
+                    }
                     publishCurrentPeers()
                 } catch (_: Throwable) {
                     // Timeout tick: prune stale peers
@@ -742,7 +822,49 @@ class LanSyncEngine @Inject constructor(
         }
     }
 
-    fun broadcastBeaconOnce() {
+    private fun activePendingInviteTargets(): List<String> {
+        val now = System.currentTimeMillis()
+        outgoingPendingInvites.entries.removeIf { now - it.value.sentAt > 90_000L }
+        return outgoingPendingInvites.keys.toList()
+    }
+
+    private fun startInvitePullLoop() {
+        invitePollJob?.cancel()
+        invitePollJob = scope.launch {
+            while (isActive && running) {
+                delay(4_000L)
+                val st = _uiState.value
+                if (st.deviceId.isBlank()) continue
+                // Poll nearby devices that belong to a different (non-empty) family so even if TV blocks inbound TCP+UDP,
+                // outbound TCP GET /sync/pending-invite immediately delivers the invite modal!
+                val candidates = peersMap.values.filter { p ->
+                    p.familyId.isNotBlank() && p.familyId != st.familyId
+                }
+                for (peer in candidates) {
+                    pullPendingInviteFromPeer(peer.host, peer.port, st.deviceId)
+                }
+            }
+        }
+    }
+
+    private fun pullPendingInviteFromPeer(host: String, port: Int, myDeviceId: String) {
+        if (host.isBlank() || port <= 0 || myDeviceId.isBlank()) return
+        runCatching {
+            val req = Request.Builder()
+                .url("http://$host:$port/sync/pending-invite?deviceId=${Uri.encode(myDeviceId)}")
+                .get()
+                .build()
+            syncHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return
+                val body = resp.body?.string().orEmpty()
+                if (!body.contains("familySecret")) return
+                val invite = runCatching { json.decodeFromString<FamilyInviteRequest>(body) }.getOrNull() ?: return
+                deliverIncomingInvite(invite)
+            }
+        }
+    }
+
+    fun broadcastBeaconOnce(extraUnicastHost: String? = null) {
         scope.launch {
             runCatching {
                 val st = _uiState.value
@@ -754,24 +876,74 @@ class LanSyncEngine @Inject constructor(
                         deviceName = st.deviceName,
                         deviceType = currentDeviceType,
                         familyId = st.familyId,
-                        port = port
+                        port = port,
+                        pendingInviteTargets = activePendingInviteTargets()
                     )
                 ).toByteArray(StandardCharsets.UTF_8)
-                DatagramSocket().use { sock ->
-                    sock.broadcast = true
-                    val packet = DatagramPacket(
-                        payload,
-                        payload.size,
-                        InetAddress.getByName("255.255.255.255"),
-                        UDP_DISCOVERY_PORT
-                    )
-                    sock.send(packet)
-                }
+                sendUdpPayloadMultiTarget(payload, extraUnicastHost = extraUnicastHost)
             }.onFailure {
                 Log.w(TAG, "UDP beacon error: ${it.message}")
             }
         }
     }
+
+    /**
+     * Sends a UDP packet bound to each active IPv4 LAN interface (bypassing dual-SIM cellular routing)
+     * to subnet-directed broadcast (e.g. 192.168.100.255), 255.255.255.255, and optional unicast target.
+     */
+    private fun sendUdpPayloadMultiTarget(payload: ByteArray, extraUnicastHost: String? = null) {
+        val lanBindings = detectLocalIpv4Interfaces()
+        val unicastAddr = extraUnicastHost?.takeIf { it.isNotBlank() }?.let { runCatching { InetAddress.getByName(it) }.getOrNull() }
+        val globalBroadcast = runCatching { InetAddress.getByName("255.255.255.255") }.getOrNull()
+
+        if (lanBindings.isEmpty()) {
+            runCatching {
+                DatagramSocket().use { sock ->
+                    sock.broadcast = true
+                    if (unicastAddr != null) {
+                        runCatching { sock.send(DatagramPacket(payload, payload.size, unicastAddr, UDP_DISCOVERY_PORT)) }
+                    }
+                    if (globalBroadcast != null) {
+                        runCatching { sock.send(DatagramPacket(payload, payload.size, globalBroadcast, UDP_DISCOVERY_PORT)) }
+                    }
+                }
+            }
+            return
+        }
+
+        for ((localAddr, subnetBroadcast) in lanBindings) {
+            runCatching {
+                DatagramSocket(InetSocketAddress(localAddr, 0)).use { sock ->
+                    sock.broadcast = true
+                    if (unicastAddr != null) {
+                        runCatching { sock.send(DatagramPacket(payload, payload.size, unicastAddr, UDP_DISCOVERY_PORT)) }
+                    }
+                    if (subnetBroadcast != null) {
+                        runCatching { sock.send(DatagramPacket(payload, payload.size, subnetBroadcast, UDP_DISCOVERY_PORT)) }
+                    }
+                    if (globalBroadcast != null) {
+                        runCatching { sock.send(DatagramPacket(payload, payload.size, globalBroadcast, UDP_DISCOVERY_PORT)) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun detectLocalIpv4Interfaces(): List<Pair<Inet4Address, InetAddress?>> = runCatching {
+        val result = mutableListOf<Pair<Inet4Address, InetAddress?>>()
+        val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching result
+        while (interfaces.hasMoreElements()) {
+            val nif = interfaces.nextElement()
+            if (!nif.isUp || nif.isLoopback) continue
+            for (ia in nif.interfaceAddresses) {
+                val addr = ia.address
+                if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                    result += addr to ia.broadcast
+                }
+            }
+        }
+        result
+    }.getOrDefault(emptyList())
 
     private fun pruneStalePeers() {
         val cutoff = System.currentTimeMillis() - 45_000L

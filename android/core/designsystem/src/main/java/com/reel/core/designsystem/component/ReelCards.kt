@@ -84,13 +84,19 @@ private fun upgradePosterUrl(raw: String): String {
         lower.contains("doubanio.com") -> raw
             .replace("/view/photo/s_ratio_poster/", "/view/photo/l_ratio_poster/")
             .replace("/view/photo/m_ratio_poster/", "/view/photo/l_ratio_poster/")
+            .replace("/view/photo/sqxs/", "/view/photo/l_ratio_poster/")
+            .replace("/view/subject/s/", "/view/subject/l/")
+            .replace("/view/subject/m/", "/view/subject/l/")
         lower.contains("image.tmdb.org") -> raw
             .replace("/w185/", "/w500/")
             .replace("/w342/", "/w500/")
         lower.contains("iqiyipic.com") || lower.contains("qiyipic.com") -> raw
+            .replace("_180_236.", "_480_640.")
             .replace("_195_260.", "_480_640.")
             .replace("_220_308.", "_480_640.")
             .replace("_260_360.", "_480_640.")
+        lower.contains("qpic.cn") && lower.contains("vcover_vt_pic") -> raw
+            .replace(Regex("/(?:180|220|260|332)$"), "/0")
         else -> raw
     }
 }

@@ -236,4 +236,26 @@ class ContentClassifierTest {
         assertEquals(ContentKind.MOVIE.name, updated.contentKind)
         assertEquals(ContentKindSignal.TMDB.name, updated.contentKindSignal)
     }
+
+    @Test
+    fun categoryMapper_preventsCrossChannelContamination() {
+        // 1. Anime must NEVER leak into 国产电影 or 国产剧
+        assertEquals("动漫", CategoryMapper.classify("动作片", "中国大陆", MediaKind.MOVIE, "开心锤锤世界").unifiedCategory)
+        assertEquals("动漫", CategoryMapper.classify("国产剧", "中国大陆", MediaKind.SERIES, "火旺").unifiedCategory)
+
+        // 2. Chinese drama with missing region must NEVER leak into 海外影视
+        val yunChuLing = CategoryMapper.classify("电视剧", "", MediaKind.SERIES, "云初令")
+        assertNotEquals("海外影视", yunChuLing.unifiedCategory)
+
+        // 3. Explicit overseas item DOES enter 海外影视
+        assertEquals("海外影视", CategoryMapper.classify("美剧", "美国", MediaKind.SERIES, "黑袍纠察队").unifiedCategory)
+
+        // 4. 剧情片 / 喜剧片 are explicit movie categories (must NOT trigger generic "剧" -> SERIES)
+        assertTrue(CategoryMapper.isExplicitMovieCategory("剧情片"))
+        assertTrue(CategoryMapper.isExplicitMovieCategory("喜剧片"))
+        assertFalse(CategoryMapper.isExplicitSeriesCategory("剧情片"))
+        assertFalse(CategoryMapper.isExplicitSeriesCategory("喜剧片"))
+        assertEquals("国产电影", CategoryMapper.classify("剧情片", "中国大陆", MediaKind.MOVIE, "什么意思夫妇").unifiedCategory)
+        assertEquals("国产电影", CategoryMapper.classify("喜剧片", "中国大陆", MediaKind.MOVIE, "昏头转向").unifiedCategory)
+    }
 }

@@ -1035,7 +1035,24 @@ class MediaRepository @Inject constructor(
                 "海外影视" to overseas
             ).mapNotNull { (title, entities) ->
                 val filtered = entities.filterNot { e ->
+                    val ck = ContentKind.fromNameOrUnknown(e.contentKind)
+                    val isNonMainVideo = ck == ContentKind.ANIME || ck == ContentKind.KIDS ||
+                        ck == ContentKind.SHORT_DRAMA || ck == ContentKind.SPORTS ||
+                        ck == ContentKind.MUSIC || ck == ContentKind.AUDIO ||
+                        ck == ContentKind.LIFESTYLE || ck == ContentKind.OTHER_NON_VIDEO
+                    val isAnimeTitle = com.reel.core.data.home.CategoryMapper.isAnimeOrDonghua(e.unifiedCategory, e.title)
+                    val wrongForShelf = when (title) {
+                        "国产电影" -> isNonMainVideo || isAnimeTitle || ck == ContentKind.VARIETY ||
+                            ck == ContentKind.DOCUMENTARY || e.kind == MediaKind.SERIES.name || ck == ContentKind.TV
+                        "国产剧" -> isNonMainVideo || isAnimeTitle || ck == ContentKind.VARIETY ||
+                            ck == ContentKind.DOCUMENTARY || e.kind == MediaKind.MOVIE.name || ck == ContentKind.MOVIE
+                        "海外影视" -> isNonMainVideo || isAnimeTitle || ck == ContentKind.VARIETY ||
+                            com.reel.core.data.home.CategoryMapper.isDomesticRegionText(e.region, "") ||
+                            (!com.reel.core.data.home.CategoryMapper.isOverseasRegionText(e.region, "") && e.region.isBlank())
+                        else -> isNonMainVideo || isAnimeTitle
+                    }
                     e.isShortDrama ||
+                        wrongForShelf ||
                         com.reel.core.data.home.CategoryMapper.isLikelyShortDrama(e.unifiedCategory, e.title, e.latestRemarks) ||
                         com.reel.core.data.home.CategoryMapper.isSportsOrLiveMatch(e.unifiedCategory, e.title)
                 }
@@ -1343,16 +1360,20 @@ class MediaRepository @Inject constructor(
         )
     }
 
+    private val attemptedPosterUpgradeKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     private fun launchHomeShelfPosterUpgradeInBackground(defaultTmdbApiKey: String) {
         if (posterUpgradeJob?.isActive == true) return
         posterUpgradeJob = trendingBgScope.launch {
             runCatching {
-                val categories = listOf("国产电影", "国产剧", "综艺", "海外影视")
+                val categories = listOf("国产电影", "国产剧", "海外影视", "综艺")
                 val candidates = LinkedHashMap<String, AggregatedFilmEntity>()
                 for (cat in categories) {
-                    val list = aggregatedHomeDao.observeByCategory(cat, 15).first()
+                    val list = aggregatedHomeDao.observeByCategory(cat, 60).first()
                     for (item in list) {
-                        if (!HomeAggregator.isHighResPoster(item.posterUrl)) {
+                        if (!HomeAggregator.isHighResPoster(item.posterUrl) &&
+                            item.mergeKey !in attemptedPosterUpgradeKeys
+                        ) {
                             candidates.putIfAbsent(item.mergeKey, item)
                         }
                     }
@@ -1364,6 +1385,20 @@ class MediaRepository @Inject constructor(
                     candidates.values.forEach { film ->
                         launch {
                             sem.withPermit {
+                                attemptedPosterUpgradeKeys.add(film.mergeKey)
+                                // First upgrade low-res Douban / iQiyi / Tencent URLs directly if applicable
+                                val directUpgraded = com.reel.core.metadata.DoubanClient.upgradePosterUrl(film.posterUrl)
+                                if (!directUpgraded.isNullOrBlank() &&
+                                    directUpgraded != film.posterUrl &&
+                                    HomeAggregator.isHighResPoster(directUpgraded)
+                                ) {
+                                    homeAggregator.onPosterUpgraded(
+                                        mergeKey = film.mergeKey,
+                                        posterUrl = directUpgraded,
+                                        posterReferer = com.reel.core.metadata.DoubanClient.REFERER
+                                    )
+                                    return@withPermit
+                                }
                                 val doubanPoster = runCatching {
                                     doubanClient.findHdPoster(film.title, film.year)
                                 }.getOrNull()

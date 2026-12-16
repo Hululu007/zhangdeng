@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.DashboardCustomize
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.LiveTv
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Speaker
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.Icon
@@ -83,6 +84,7 @@ private enum class SettingsCategory(val title: String, val icon: ImageVector) {
     LIVE("直播与启动", Icons.Outlined.LiveTv),
     AUDIO("声音与回音壁", Icons.Outlined.Speaker),
     HOME("首页板块定制", Icons.Outlined.DashboardCustomize),
+    BACKUP("本地备份与恢复", Icons.Outlined.SaveAlt),
     FAMILY_SYNC("家庭同步组", Icons.Outlined.Devices),
     MAINTENANCE("缓存与更新", Icons.Outlined.Storage)
 }
@@ -369,6 +371,33 @@ fun TvSettingsScreen(
                                 enabled = sec.enabled,
                                 modifier = if (isFirst) Modifier.focusRequester(rightPaneFirstRequester) else Modifier,
                                 onToggle = { viewModel.toggleHomeSection(sec.id) }
+                            )
+                        }
+                    }
+
+                    SettingsCategory.BACKUP -> {
+                        item { SubHeader("本地完整备份与防丢恢复") }
+                        item {
+                            EmptyHint(
+                                "将「继续观看、追剧、影视源配置与首页板块」打包保存为本机 JSON 文件。\n${state.localBackupSummary}"
+                            )
+                        }
+                        item {
+                            ActionSettingRow(
+                                title = "导出本地备份",
+                                description = "生成或覆盖本机备份文件（lamplit-tv-backup.json）",
+                                buttonText = "立即导出备份",
+                                primary = true,
+                                buttonModifier = Modifier.focusRequester(rightPaneFirstRequester),
+                                onClick = viewModel::exportLocalBackup
+                            )
+                        }
+                        item {
+                            ActionSettingRow(
+                                title = "从本地备份恢复",
+                                description = "合并恢复最近一次导出的本机备份数据，不丢失当前新增记录",
+                                buttonText = "立即恢复",
+                                onClick = viewModel::restoreLocalBackup
                             )
                         }
                     }

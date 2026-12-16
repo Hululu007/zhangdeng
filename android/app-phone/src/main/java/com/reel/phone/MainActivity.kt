@@ -109,7 +109,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             ReelTheme {
                 var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
-                var pendingInvite by remember { mutableStateOf<com.reel.core.data.sync.FamilyInviteRequest?>(null) }
+                val pendingInvite by lanSyncEngine.pendingIncomingInvite.collectAsState()
                 var downloadProgress by remember { mutableStateOf<Int?>(null) }
                 var downloadError by remember { mutableStateOf<String?>(null) }
                 var needsInstallPermission by remember { mutableStateOf(false) }
@@ -177,18 +177,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Receive LAN family group invitation from another device
-                LaunchedEffect(Unit) {
-                    lanSyncEngine.incomingInvite.collect { invite ->
-                        pendingInvite = invite
-                    }
-                }
-
                 ReelNavHost()
 
                 pendingInvite?.let { invite ->
                     AlertDialog(
-                        onDismissRequest = { pendingInvite = null },
+                        onDismissRequest = { lanSyncEngine.consumeIncomingInvite() },
                         containerColor = ReelColors.Ink2,
                         title = {
                             Text(
@@ -209,7 +202,7 @@ class MainActivity : ComponentActivity() {
                         confirmButton = {
                             TextButton(
                                 onClick = {
-                                    pendingInvite = null
+                                    lanSyncEngine.consumeIncomingInvite()
                                     updateScope.launch {
                                         lanSyncEngine.acceptIncomingInvite(invite)
                                             .onSuccess { summary ->
@@ -233,7 +226,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         dismissButton = {
-                            TextButton(onClick = { pendingInvite = null }) {
+                            TextButton(onClick = { lanSyncEngine.consumeIncomingInvite() }) {
                                 Text("拒绝", color = ReelColors.Dim)
                             }
                         }

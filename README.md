@@ -24,8 +24,8 @@
 
 ## 下载安装
 
-- **手机 / 平板版最新 APK（v0.2.16）**：[zhangdeng-v0.2.16-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.16/zhangdeng-v0.2.16-release.apk)（Android 8.0+）
-- **TV 大屏版最新 APK（v0.1.13）**：[zhangdeng-tv-v0.1.13-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.13/zhangdeng-tv-v0.1.13-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
+- **手机 / 平板版最新 APK（v0.2.17）**：[zhangdeng-v0.2.17-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/v0.2.17/zhangdeng-v0.2.17-release.apk)（Android 8.0+）
+- **TV 大屏版最新 APK（v0.1.14）**：[zhangdeng-tv-v0.1.14-release.apk](https://github.com/Jianzichen/zhangdeng/releases/download/tv-v0.1.14/zhangdeng-tv-v0.1.14-release.apk)（Android 5.0+，兼容智能电视、4K 投影仪、蓝光机与机顶盒）
 - **全部历史版本与更新日志**：[GitHub Releases](https://github.com/Jianzichen/zhangdeng/releases/latest)
 
 > 手机 / 平板端安装后可在 **「我的 → 右上角设置 → 关于 → 检查更新」** 一键检测新版本；TV 端可在 **「设置 → 缓存与更新 → 检查新版本」** 检测更新。
@@ -60,6 +60,15 @@
 - `assets/`：掌灯矢量图标（SVG）
 
 ## 更新日志
+
+### 手机 / 平板版 v0.2.17 & TV 版 v0.1.14（2026-12-16）
+- **彻底修复手机邀请 TV 入组无反应**：TV 端补齐 `CHANGE_WIFI_MULTICAST_STATE` 权限并持有 `WifiManager.MulticastLock` 防止 Wi-Fi 芯片过滤组播/广播；手机端改用绑定 Wi-Fi 网卡同时发送单播 + 子网定向广播（如 `192.168.100.255`）+ `255.255.255.255`；新增手机端 `/sync/pending-invite` 队列与 TV 端出站反向拉取兜底（即使 TV 拦截全部入站 TCP/UDP 也能 3~5 秒内弹出确认窗）；双端待确认邀请改为持久化 `StateFlow` 并自动去重，永不漏弹。
+- **修复首页三大板块串类问题**：
+  - 修复 `HomeAggregator.inferKind` 因泛型匹配「剧」把「剧情片」「喜剧片」误判为国产剧的缺陷，结合多源聚合与集数/备注信号严格区分国产电影与国产剧；
+  - 修复 `CategoryMapper` 将缺失地区的国产剧（如《云初令》）默认归入「海外影视」的问题，「海外影视」改为必须具备明确海外地区/分类信号；
+  - 强化动漫（含「开心锤锤世界」「火旺」及动态漫/动画电影）跨源识别与首页板块兜底过滤，杜绝动漫混入「国产电影」或「国产剧」。
+- **冷门国产影视封面高清化**：后台豆瓣 / TMDB 高清封面补齐范围从每板块前 15 部扩大至前 60 部，豆瓣检索前先经 `TitleCleaner` 清洗片名噪点，并新增小缩略图 CDN URL 自动升清（豆瓣 `subject/s` / `sqxs`、爱奇艺小图、腾讯 `vcover_vt_pic`）。
+- **双端设置页统一将「本地备份与恢复」移至「首页板块设置」正下方**：手机端调整至「首页板块设置」下方；TV 端在「首页板块定制」正下方新增独立的「本地备份与恢复」一级入口（支持本机 JSON 一键导出与合并恢复）。
 
 ### 手机 / 平板版 v0.2.16 & TV 版 v0.1.13（2026-12-15）
 - **修复手机邀请 TV 入组 `Failed to connect` 问题**：新增 UDP `18961` 单播 + 广播定向邀请双通道兜底（带 `targetDeviceId` 精准定向，绕过国产 TV 防火墙拦截入站 TCP `18960`）；局域网同步强制 `Proxy.NO_PROXY` 绕过系统代理，服务端 `ServerSocket` 启用 `reuseAddress = true`。

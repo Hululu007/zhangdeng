@@ -14,10 +14,11 @@ data class CategoryClassification(
 object CategoryMapper {
     private val ANIME_CATEGORY_KEYWORDS = listOf(
         "动漫", "动画", "国漫", "日漫", "美漫", "韩漫", "番剧", "年番", "新番", "ova",
-        "国产动漫", "日本动漫", "欧美动漫", "3d动画", "3d动漫", "少儿", "卡通"
+        "国产动漫", "日本动漫", "欧美动漫", "3d动画", "3d动漫", "动态漫", "动漫电影", "动画电影", "动画片", "少儿", "卡通"
     )
     private val ANIME_TITLE_KEYWORDS = listOf(
-        "年番", "剧场版", "番外篇", "特别篇ova", "国漫", "动画版", "3d动画",
+        "年番", "剧场版", "番外篇", "特别篇ova", "国漫", "动画版", "3d动画", "动态漫",
+        "开心锤锤", "火旺",
         "吞噬星空", "斗破苍穹", "斗罗大陆", "完美世界", "凡人修仙传", "仙逆", "遮天",
         "神印王座", "一念永恒", "星辰变", "武动乾坤", "沧元图", "牧神记", "师兄啊师兄",
         "大主宰", "灵笼", "画江湖", "不良人", "一人之下", "狐妖小红娘", "镇魂街",
@@ -46,7 +47,46 @@ object CategoryMapper {
         "离婚后", "团宠", "黑莲花", "疯批", "奶爸", "龙王", "仙帝", "短剧", "微短剧", "ai漫剧"
     )
     private val EPISODE_COUNT_REGEX = Regex("(?:全|共|更新至|第)\\s*(\\d{2,3})\\s*集")
-    private val DOMESTIC_REGIONS = listOf("中国", "大陆", "内地", "国产", "香港", "台湾", "华语")
+    private val DOMESTIC_REGIONS = listOf("中国", "大陆", "内地", "国产", "香港", "台湾", "华语", "港台", "陆剧", "港剧", "台剧")
+    private val OVERSEAS_REGIONS = listOf(
+        "美国", "欧美", "英国", "法国", "德国", "意大利", "西班牙", "俄罗斯", "加拿大",
+        "澳大利亚", "澳洲", "新西兰", "瑞士", "瑞典", "挪威", "丹麦", "荷兰", "比利时",
+        "波兰", "捷克", "韩国", "日本", "泰国", "印度", "新加坡", "马来西亚", "越南",
+        "印尼", "菲律宾", "巴西", "墨西哥", "阿根廷", "土耳其", "伊朗", "以色列",
+        "海外", "国外", "日韩", "美剧", "韩剧", "日剧", "泰剧", "欧美剧", "海外剧", "欧美片", "日韩剧"
+    )
+    private val EXPLICIT_MOVIE_CATEGORIES = listOf(
+        "电影", "动作片", "喜剧片", "爱情片", "科幻片", "恐怖片", "剧情片", "战争片",
+        "悬疑片", "犯罪片", "灾难片", "武侠片", "奇幻片", "冒险片", "惊悚片", "传记片",
+        "历史片", "家庭片", "电影片", "邵氏", "院线", "movie"
+    )
+    private val EXPLICIT_SERIES_CATEGORIES = listOf(
+        "电视剧", "剧集", "连续剧", "国产剧", "大陆剧", "陆剧", "港剧", "香港剧",
+        "台剧", "台湾剧", "韩剧", "韩国剧", "日剧", "日本剧", "美剧", "欧美剧",
+        "泰剧", "泰国剧", "海外剧", "网剧", "古装剧", "现代剧", "悬疑剧"
+    )
+
+    fun isExplicitMovieCategory(rawCategory: String): Boolean {
+        val lower = rawCategory.lowercase()
+        return EXPLICIT_MOVIE_CATEGORIES.any { lower.contains(it) }
+    }
+
+    fun isExplicitSeriesCategory(rawCategory: String): Boolean {
+        val lower = rawCategory.lowercase()
+        return EXPLICIT_SERIES_CATEGORIES.any { lower.contains(it) }
+    }
+
+    fun isDomesticRegionText(region: String, rawCategory: String = ""): Boolean {
+        val regLower = region.lowercase()
+        val catLower = rawCategory.lowercase()
+        return DOMESTIC_REGIONS.any { regLower.contains(it) || catLower.contains(it) }
+    }
+
+    fun isOverseasRegionText(region: String, rawCategory: String = ""): Boolean {
+        val regLower = region.lowercase()
+        val catLower = rawCategory.lowercase()
+        return OVERSEAS_REGIONS.any { regLower.contains(it) || catLower.contains(it) }
+    }
 
     private val BILIBILI_KEYWORDS = listOf("哔哩", "bilibili", "b站", "hdslb")
     private val SPORTS_CATEGORY_KEYWORDS = listOf(
@@ -152,16 +192,17 @@ object CategoryMapper {
         if (catLower.contains("综艺") || kind == MediaKind.VARIETY) {
             return CategoryClassification(unifiedCategory = "综艺", isShortDrama = false)
         }
-        if (catLower.contains("动漫") || catLower.contains("动画") || kind == MediaKind.ANIME) {
-            return CategoryClassification(unifiedCategory = "动漫", isShortDrama = false)
+        if (catLower.contains("纪录") || catLower.contains("记录片") || kind == MediaKind.DOCUMENTARY) {
+            return CategoryClassification(unifiedCategory = "纪录片", isShortDrama = false)
         }
-        val isDomestic = DOMESTIC_REGIONS.any { regLower.contains(it) || catLower.contains(it) } ||
-            catLower.contains("国产") || catLower.contains("大陆") || catLower.contains("港剧") || catLower.contains("台剧")
+        val isDomestic = isDomesticRegionText(regLower, catLower)
+        val isOverseas = isOverseasRegionText(regLower, catLower)
 
         return when {
-            kind == MediaKind.MOVIE && isDomestic -> CategoryClassification("国产电影", false)
-            kind != MediaKind.MOVIE && isDomestic -> CategoryClassification("国产剧", false)
-            else -> CategoryClassification("海外影视", false)
+            isDomestic && kind == MediaKind.MOVIE -> CategoryClassification("国产电影", false)
+            isDomestic -> CategoryClassification("国产剧", false)
+            isOverseas -> CategoryClassification("海外影视", false)
+            else -> CategoryClassification("其他", false)
         }
     }
 }
