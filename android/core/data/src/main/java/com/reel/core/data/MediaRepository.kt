@@ -622,6 +622,7 @@ class MediaRepository @Inject constructor(
                     updatedAt = System.currentTimeMillis()
                 )
             )
+            prefs.removeTombstone("sources", com.reel.core.data.sync.SyncSourceRecord.fingerprintOf(cfg.url, cfg.id))
             // Multi-source mode: keep previously enabled configs active while enabling the newly imported one
             clearHomeAggregationCacheForConfigSwitch()
             cfg.supportedSites().firstOrNull()?.let { prefs.setActiveSiteKey(it.key) }
@@ -641,6 +642,7 @@ class MediaRepository @Inject constructor(
         }
         if (target.isActive != enabled) {
             sourceConfigDao.setEnabled(configId, enabled)
+            sourceConfigDao.touchUpdatedAt(configId, System.currentTimeMillis())
             clearHomeAggregationCacheForConfigSwitch()
         }
     }
@@ -657,9 +659,16 @@ class MediaRepository @Inject constructor(
             }
         }
         sourceConfigDao.setActive(configId)
+        sourceConfigDao.touchUpdatedAt(configId, System.currentTimeMillis())
         if (previousActiveId != configId) {
             clearHomeAggregationCacheForConfigSwitch()
         }
+    }
+
+    suspend fun onSourcesSyncedFromPeer(defaultTmdbApiKey: String) {
+        clearHomeAggregationCacheForConfigSwitch()
+        getActiveConfig()?.supportedSites()?.firstOrNull()?.let { prefs.setActiveSiteKey(it.key) }
+        launchHomeRefreshInBackground(defaultTmdbApiKey, forceRestart = true)
     }
 
     private suspend fun clearHomeAggregationCacheForConfigSwitch() {

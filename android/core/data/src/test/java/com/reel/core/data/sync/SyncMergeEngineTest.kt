@@ -59,7 +59,8 @@ class SyncMergeEngineTest {
             remote = listOf(srcC),
             localTombstones = emptyMap(),
             remoteTombstones = emptyMap(),
-            overwriteSources = true
+            overwriteSources = true,
+            nowMs = 1500L
         )
         assertEquals(listOf(srcC), overwriteRes.upserts)
         assertEquals(setOf("idA", "idB"), overwriteRes.deletes.toSet())
@@ -236,5 +237,92 @@ class SyncMergeEngineTest {
         val remoteWl = SyncWatchlistRecord("m1", "布鲁伊", posterUrl = null, addedAt = 2000L)
         val wlRes = SyncMergeEngine.mergeWatchlist(listOf(localWl), listOf(remoteWl), emptyMap(), emptyMap())
         assertEquals("https://img/wl.jpg", wlRes.upserts.first().posterUrl)
+    }
+
+    @Test
+    fun mergeSources_overwriteClearsOldTombstonesAndSurvivesSubsequentSilentSync() {
+        val srcA = SyncSourceRecord("idA", "url:https://a.json", "源A", "https://a.json", "{}", 10, 0, true, updatedAt = 1000L)
+        val padTombstones = mapOf("url:https://a.json" to 5000L)
+
+        // Step 1: Phone pushes srcA (old updatedAt=1000) with overwriteSources=true at nowMs=6000
+        val overwriteRes = SyncMergeEngine.mergeSources(
+            local = emptyList(),
+            remote = listOf(srcA),
+            localTombstones = padTombstones,
+            remoteTombstones = emptyMap(),
+            overwriteSources = true,
+            nowMs = 6000L
+        )
+        assertEquals(1, overwriteRes.upserts.size)
+        val overwrittenA = overwriteRes.upserts.first()
+        assertTrue(overwrittenA.updatedAt >= 6000L)
+        assertTrue("url:https://a.json" !in overwriteRes.mergedTombstones)
+
+        // Step 2: Follow-up silent sync (overwriteSources=false) MUST NOT delete the overwritten source
+        val silentFollowUp = SyncMergeEngine.mergeSources(
+            local = listOf(overwrittenA),
+            remote = listOf(srcA),
+            localTombstones = overwriteRes.mergedTombstones,
+            remoteTombstones = emptyMap(),
+            overwriteSources = false
+        )
+        assertTrue(silentFollowUp.deletes.isEmpty())
+    }
+
+    @Test
+    fun mergeSources_overwriteBeatsAheadClockTombstone() {
+        val srcA = SyncSourceRecord("idA", "url:https://a.json", "源A", "https://a.json", "{}", 10, 0, true, updatedAt = 1000L)
+        val aheadPadTombstones = mapOf("url:https://a.json" to 9000L)
+
+        val overwriteRes = SyncMergeEngine.mergeSources(
+            local = emptyList(),
+            remote = listOf(srcA),
+            localTombstones = aheadPadTombstones,
+            remoteTombstones = emptyMap(),
+            overwriteSources = true,
+            nowMs = 6000L
+        )
+        assertEquals(1, overwriteRes.upserts.size)
+        val overwrittenA = overwriteRes.upserts.first()
+        assertEquals(9001L, overwrittenA.updatedAt)
+        assertTrue("url:https://a.json" !in overwriteRes.mergedTombstones)
+
+        // Even if the old ahead-clock tombstone lingered elsewhere, updatedAt=9001 still survives
+        val followUp = SyncMergeEngine.mergeSources(
+            local = listOf(overwrittenA),
+            remote = listOf(srcA),
+            localTombstones = overwriteRes.mergedTombstones,
+            remoteTombstones = aheadPadTombstones,
+            overwriteSources = false
+        )
+        assertTrue(followUp.deletes.isEmpty())
+    }
+
+    @Test
+    fun mergeSources_freshEmptyPadReceivesPhoneSources() {
+        val srcA = SyncSourceRecord("idA", "url:https://a.json", "源A", "https://a.json", "{}", 10, 0, true, updatedAt = 1000L)
+        val srcB = SyncSourceRecord("idB", "url:https://b.json", "源B", "https://b.json", "{}", 5, 0, true, updatedAt = 1200L)
+
+        val normalRes = SyncMergeEngine.mergeSources(
+            local = emptyList(),
+            remote = listOf(srcA, srcB),
+            localTombstones = emptyMap(),
+            remoteTombstones = emptyMap(),
+            overwriteSources = false
+        )
+        assertEquals(2, normalRes.upserts.size)
+        assertTrue(normalRes.deletes.isEmpty())
+
+        val overwriteRes = SyncMergeEngine.mergeSources(
+            local = emptyList(),
+            remote = listOf(srcA, srcB),
+            localTombstones = emptyMap(),
+            remoteTombstones = emptyMap(),
+            overwriteSources = true,
+            nowMs = 5000L
+        )
+        assertEquals(2, overwriteRes.upserts.size)
+        assertTrue(overwriteRes.upserts.all { it.updatedAt >= 5000L })
+        assertTrue(overwriteRes.deletes.isEmpty())
     }
 }

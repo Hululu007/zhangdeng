@@ -54,6 +54,32 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class SyncPhase {
+    IDLE,
+    SYNCING,
+    RECEIVING,
+    SUCCESS,
+    ERROR
+}
+
+enum class PeerTransferStatus {
+    PENDING,
+    TRANSFERRING,
+    DONE,
+    FAILED
+}
+
+data class SyncBannerEvent(
+    val id: Long = System.nanoTime(),
+    val phase: SyncPhase,
+    val title: String,
+    val subtitle: String = "",
+    val sourceDeviceName: String = "",
+    val isOverwriteSources: Boolean = false,
+    val sourcesUpdated: Int = 0,
+    val totalChanges: Int = 0
+)
+
 data class LanSyncUiState(
     val enabled: Boolean = true,
     val deviceId: String = "",
@@ -67,6 +93,11 @@ data class LanSyncUiState(
     val knownFamilyPeers: List<SyncPeer> = emptyList(),
     val nearbyPeers: List<SyncPeer> = emptyList(),
     val isSyncing: Boolean = false,
+    val syncPhase: SyncPhase = SyncPhase.IDLE,
+    val syncOverwriteMode: Boolean = false,
+    val activeSyncPeerId: String? = null,
+    val peerTransferStates: Map<String, PeerTransferStatus> = emptyMap(),
+    val lastSyncSummary: SyncApplySummary? = null,
     val lastSyncTimeMs: Long = 0L,
     val lastStatus: String = ""
 )
@@ -127,6 +158,44 @@ class LanSyncEngine @Inject constructor(
     private val _sourcesChangedTick = MutableStateFlow(0)
     val sourcesChangedTick: StateFlow<Int> = _sourcesChangedTick.asStateFlow()
 
+    private val _syncBannerEvent = MutableStateFlow<SyncBannerEvent?>(null)
+    val syncBannerEvent: StateFlow<SyncBannerEvent?> = _syncBannerEvent.asStateFlow()
+
+    fun dismissSyncBanner() {
+        _syncBannerEvent.value = null
+    }
+
+    private var phaseResetJob: Job? = null
+    private var bannerClearJob: Job? = null
+
+    private fun schedulePhaseReset(delayMs: Long = 2_800L) {
+        phaseResetJob?.cancel()
+        phaseResetJob = scope.launch {
+            delay(delayMs)
+            if (!_uiState.value.isSyncing) {
+                _uiState.value = _uiState.value.copy(
+                    syncPhase = SyncPhase.IDLE,
+                    syncOverwriteMode = false,
+                    activeSyncPeerId = null,
+                    peerTransferStates = emptyMap()
+                )
+            }
+        }
+    }
+
+    private fun emitBannerEvent(event: SyncBannerEvent, autoClearMs: Long = 3_400L) {
+        _syncBannerEvent.value = event
+        bannerClearJob?.cancel()
+        if (autoClearMs > 0L) {
+            bannerClearJob = scope.launch {
+                delay(autoClearMs)
+                if (_syncBannerEvent.value?.id == event.id) {
+                    _syncBannerEvent.value = null
+                }
+            }
+        }
+    }
+
     private val peersMap = ConcurrentHashMap<String, SyncPeer>()
     private val knownFamilyPeersMap = ConcurrentHashMap<String, SyncPeer>()
     private val outgoingPendingInvites = ConcurrentHashMap<String, FamilyInviteRequest>()
@@ -150,8 +219,8 @@ class LanSyncEngine @Inject constructor(
         okHttpClient.newBuilder()
             .proxy(java.net.Proxy.NO_PROXY)
             .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
             .build()
     }
 
@@ -412,35 +481,120 @@ class LanSyncEngine @Inject constructor(
             if (!st.enabled || st.familyId.isBlank() || st.familySecret.isBlank()) return@launch
             broadcastBeaconOnce()
             if (st.trustedPeers.isEmpty()) delay(600L)
-            syncWithAllPeers(overwriteSources = false)
+            syncWithAllPeers(overwriteSources = false, silent = true)
         }
     }
 
-    suspend fun syncWithAllPeers(overwriteSources: Boolean = false): Result<SyncApplySummary> =
+    suspend fun syncWithAllPeers(
+        overwriteSources: Boolean = false,
+        silent: Boolean = false
+    ): Result<SyncApplySummary> =
         withContext(Dispatchers.IO) {
             syncMutex.withLock {
                 runCatching {
+                    phaseResetJob?.cancel()
                     refreshIdentityState()
                     val st = _uiState.value
                     if (st.familyId.isBlank() || st.familySecret.isBlank()) {
                         error("尚未加入家庭同步组")
                     }
-                    val peers = st.trustedPeers
+                    val peers = (st.trustedPeers + st.knownFamilyPeers.filter { kp ->
+                        st.trustedPeers.none { it.deviceId == kp.deviceId } && kp.host.isNotBlank() && kp.port > 0
+                    })
                     if (peers.isEmpty()) {
                         _uiState.value = _uiState.value.copy(
                             isSyncing = false,
+                            syncPhase = if (silent) SyncPhase.IDLE else SyncPhase.ERROR,
+                            syncOverwriteMode = false,
+                            activeSyncPeerId = null,
+                            peerTransferStates = emptyMap(),
                             lastStatus = "当前局域网暂未发现其他已入组设备"
                         )
+                        if (!silent) {
+                            emitBannerEvent(
+                                SyncBannerEvent(
+                                    phase = SyncPhase.ERROR,
+                                    title = "未发现同组在线设备",
+                                    subtitle = "请确认手机、Pad 与 TV 连接同一 Wi-Fi"
+                                ),
+                                autoClearMs = 2_800L
+                            )
+                            schedulePhaseReset(2_200L)
+                        }
                         return@runCatching SyncApplySummary()
                     }
-                    _uiState.value = _uiState.value.copy(isSyncing = true, lastStatus = "正在与 ${peers.size} 台设备同步…")
+                    if (overwriteSources) {
+                        val localSrcs = sourceConfigDao.getAll()
+                        if (localSrcs.isEmpty()) {
+                            _uiState.value = _uiState.value.copy(
+                                isSyncing = false,
+                                syncPhase = SyncPhase.ERROR,
+                                syncOverwriteMode = false,
+                                activeSyncPeerId = null,
+                                peerTransferStates = emptyMap(),
+                                lastStatus = "本机暂无可覆盖的影视源"
+                            )
+                            if (!silent) {
+                                emitBannerEvent(
+                                    SyncBannerEvent(
+                                        phase = SyncPhase.ERROR,
+                                        title = "本机暂无可覆盖的影视源",
+                                        subtitle = "请先导入至少一个影视源后再推送全屋"
+                                    ),
+                                    autoClearMs = 3_200L
+                                )
+                                schedulePhaseReset(2_400L)
+                            }
+                            return@runCatching SyncApplySummary()
+                        }
+                        val now = System.currentTimeMillis()
+                        val maxLocalTomb = prefs.getTombstones("sources").values.maxOrNull() ?: 0L
+                        val freshTs = maxOf(now, maxLocalTomb + 1L)
+                        localSrcs.forEach { sourceConfigDao.touchUpdatedAt(it.id, freshTs) }
+                        prefs.removeTombstones(
+                            "sources",
+                            localSrcs.map { SyncSourceRecord.fingerprintOf(it.url, it.id) }.toSet()
+                        )
+                    }
+                    val startMs = System.currentTimeMillis()
+                    val peerStates = peers.associate { it.deviceId to PeerTransferStatus.PENDING }.toMutableMap()
+                    _uiState.value = _uiState.value.copy(
+                        isSyncing = true,
+                        syncPhase = SyncPhase.SYNCING,
+                        syncOverwriteMode = overwriteSources,
+                        activeSyncPeerId = peers.firstOrNull()?.deviceId,
+                        peerTransferStates = peerStates.toMap(),
+                        lastStatus = if (overwriteSources) {
+                            "正在将本机影视源覆盖至 ${peers.size} 台设备…"
+                        } else {
+                            "正在与 ${peers.size} 台设备双向同步…"
+                        }
+                    )
+                    if (!silent) {
+                        emitBannerEvent(
+                            SyncBannerEvent(
+                                phase = SyncPhase.SYNCING,
+                                title = if (overwriteSources) "正在覆盖同步全屋影视源…" else "正在与 ${peers.size} 台家庭设备同步…",
+                                subtitle = peers.joinToString(" · ") { it.deviceName },
+                                isOverwriteSources = overwriteSources
+                            ),
+                            autoClearMs = 0L
+                        )
+                    }
 
                     var totalSummary = SyncApplySummary()
                     var okCount = 0
+                    val succeededNames = mutableListOf<String>()
+                    val failedNames = mutableListOf<String>()
                     val localSnapshot = buildLocalSnapshot(overwriteSources = overwriteSources)
                     val payloadBytes = json.encodeToString(localSnapshot).toByteArray(StandardCharsets.UTF_8)
 
                     for (peer in peers) {
+                        peerStates[peer.deviceId] = PeerTransferStatus.TRANSFERRING
+                        _uiState.value = _uiState.value.copy(
+                            activeSyncPeerId = peer.deviceId,
+                            peerTransferStates = peerStates.toMap()
+                        )
                         val res = runCatching {
                             val req = Request.Builder()
                                 .url("http://${peer.host}:${peer.port}/sync/exchange")
@@ -452,11 +606,18 @@ class LanSyncEngine @Inject constructor(
                                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
                                 val body = resp.body?.string().orEmpty()
                                 val remoteSnap = json.decodeFromString<LamplitSyncSnapshot>(body)
-                                applyRemoteSnapshot(remoteSnap)
+                                applyRemoteSnapshot(remoteSnap, ignoreRemoteSourceChanges = overwriteSources)
                             }
                         }
                         res.onSuccess { summary ->
                             okCount++
+                            succeededNames += peer.deviceName
+                            peerStates[peer.deviceId] = PeerTransferStatus.DONE
+                            val refreshedPeer = peer.copy(lastSeenAt = System.currentTimeMillis())
+                            peersMap[peer.deviceId] = refreshedPeer
+                            knownFamilyPeersMap[peer.deviceId] = refreshedPeer
+                            publishCurrentPeers()
+                            persistKnownFamilyPeersAsync()
                             totalSummary = SyncApplySummary(
                                 historiesAddedOrUpdated = totalSummary.historiesAddedOrUpdated + summary.historiesAddedOrUpdated,
                                 historiesDeleted = totalSummary.historiesDeleted + summary.historiesDeleted,
@@ -467,32 +628,81 @@ class LanSyncEngine @Inject constructor(
                                 homeSectionsUpdated = totalSummary.homeSectionsUpdated || summary.homeSectionsUpdated
                             )
                         }.onFailure { err ->
+                            failedNames += peer.deviceName
+                            peerStates[peer.deviceId] = PeerTransferStatus.FAILED
                             Log.w(TAG, "Sync with ${peer.deviceName} (${peer.host}:${peer.port}) failed: ${err.message}")
                         }
+                        _uiState.value = _uiState.value.copy(peerTransferStates = peerStates.toMap())
                     }
 
-                    val statusMsg = if (okCount > 0) {
-                        if (overwriteSources) {
-                            "已将本机影视源覆盖同步至 $okCount 台设备"
-                        } else if (totalSummary.totalChanges > 0) {
-                            "已同步 $okCount 台设备（更新 ${totalSummary.totalChanges} 项）"
-                        } else {
-                            "已与 $okCount 台设备对齐，数据已是最新"
-                        }
-                    } else {
-                        "暂未连上同组设备，请确认处于同一 Wi-Fi"
+                    // Smooth minimum cadence for user-initiated sync so the golden light-beam reads gracefully
+                    if (!silent) {
+                        val elapsed = System.currentTimeMillis() - startMs
+                        if (elapsed < 560L) delay(560L - elapsed)
+                    }
+
+                    val allReached = succeededNames.isNotEmpty() && failedNames.isEmpty()
+                    val finalPhase = if (okCount > 0) SyncPhase.SUCCESS else SyncPhase.ERROR
+                    val statusMsg = when {
+                        allReached && overwriteSources -> "已将本机影视源覆盖同步至 ${succeededNames.joinToString("、")}"
+                        allReached && totalSummary.totalChanges > 0 -> "已同步 ${succeededNames.joinToString("、")}（更新 ${totalSummary.totalChanges} 项）"
+                        allReached -> "已与 ${succeededNames.joinToString("、")} 对齐，数据已是最新"
+                        succeededNames.isNotEmpty() && failedNames.isNotEmpty() ->
+                            "已同步至 ${succeededNames.joinToString("、")}；${failedNames.joinToString("、")} 暂未连上"
+                        else -> "暂未连上 ${failedNames.joinToString("、")}，请确认处于同一 Wi-Fi 且已打开掌灯"
+                    }
+                    val detailSubtitle = when {
+                        succeededNames.isNotEmpty() && failedNames.isNotEmpty() ->
+                            "未连上的设备亮屏打开掌灯后将自动同步"
+                        okCount > 0 -> buildList {
+                            if (totalSummary.sourcesAddedOrUpdated > 0) add("影视源 ${totalSummary.sourcesAddedOrUpdated}")
+                            if (totalSummary.watchlistAddedOrUpdated > 0) add("追剧 ${totalSummary.watchlistAddedOrUpdated}")
+                            if (totalSummary.historiesAddedOrUpdated > 0) add("进度 ${totalSummary.historiesAddedOrUpdated}")
+                        }.joinToString(" · ").ifBlank { "全部设备已对齐最新状态" }
+                        else -> "请确认设备在同一路由器 Wi-Fi 下并已打开掌灯"
                     }
                     _uiState.value = _uiState.value.copy(
                         isSyncing = false,
+                        syncPhase = finalPhase,
+                        activeSyncPeerId = null,
+                        peerTransferStates = peerStates.toMap(),
+                        lastSyncSummary = totalSummary,
                         lastSyncTimeMs = System.currentTimeMillis(),
                         lastStatus = statusMsg
                     )
+                    if (!silent || totalSummary.sourcesAddedOrUpdated > 0 || totalSummary.sourcesDeleted > 0) {
+                        emitBannerEvent(
+                            SyncBannerEvent(
+                                phase = finalPhase,
+                                title = statusMsg,
+                                subtitle = detailSubtitle,
+                                isOverwriteSources = overwriteSources,
+                                sourcesUpdated = totalSummary.sourcesAddedOrUpdated,
+                                totalChanges = totalSummary.totalChanges
+                            ),
+                            autoClearMs = 3_600L
+                        )
+                    }
+                    schedulePhaseReset(2_800L)
                     totalSummary
                 }.onFailure { err ->
                     _uiState.value = _uiState.value.copy(
                         isSyncing = false,
+                        syncPhase = SyncPhase.ERROR,
+                        activeSyncPeerId = null,
                         lastStatus = "同步失败：${err.message ?: "网络异常"}"
                     )
+                    if (!silent) {
+                        emitBannerEvent(
+                            SyncBannerEvent(
+                                phase = SyncPhase.ERROR,
+                                title = "家庭同步失败",
+                                subtitle = err.message ?: "请检查局域网连接"
+                            ),
+                            autoClearMs = 3_200L
+                        )
+                    }
+                    schedulePhaseReset(2_600L)
                 }
             }
         }
@@ -628,7 +838,10 @@ class LanSyncEngine @Inject constructor(
         )
     }
 
-    private suspend fun applyRemoteSnapshot(remote: LamplitSyncSnapshot): SyncApplySummary {
+    private suspend fun applyRemoteSnapshot(
+        remote: LamplitSyncSnapshot,
+        ignoreRemoteSourceChanges: Boolean = false
+    ): SyncApplySummary {
         val isTv = currentDeviceType == SyncDeviceType.TV
         // 1. Histories
         val localHistories = historyDao.getAll().map { SyncHistoryRecord.fromEntity(it) }
@@ -655,19 +868,30 @@ class LanSyncEngine @Inject constructor(
         prefs.replaceTombstones("watchlist", wlMerge.mergedTombstones)
 
         // 3. Sources (smart dedup + empty-device lock + optional explicit overwrite)
-        val localSources = sourceConfigDao.getAll().map { SyncSourceRecord.fromEntity(it) }
-        val srcMerge = SyncMergeEngine.mergeSources(
-            local = localSources,
-            remote = remote.sources,
-            localTombstones = prefs.getTombstones("sources"),
-            remoteTombstones = remote.sourceTombstones,
-            overwriteSources = remote.overwriteSources
-        )
-        srcMerge.upserts.forEach { sourceConfigDao.upsert(it.toEntity()) }
-        srcMerge.deletes.forEach { sourceConfigDao.delete(it) }
-        prefs.replaceTombstones("sources", srcMerge.mergedTombstones)
-        if (srcMerge.upserts.isNotEmpty() || srcMerge.deletes.isNotEmpty()) {
-            _sourcesChangedTick.value += 1
+        var sourcesAddedOrUpdated = 0
+        var sourcesDeleted = 0
+        if (!ignoreRemoteSourceChanges) {
+            val localSources = sourceConfigDao.getAll().map { SyncSourceRecord.fromEntity(it) }
+            val srcMerge = SyncMergeEngine.mergeSources(
+                local = localSources,
+                remote = remote.sources,
+                localTombstones = prefs.getTombstones("sources"),
+                remoteTombstones = remote.sourceTombstones,
+                overwriteSources = remote.overwriteSources,
+                nowMs = System.currentTimeMillis()
+            )
+            srcMerge.upserts.forEach { sourceConfigDao.upsert(it.toEntity()) }
+            srcMerge.deletes.forEach { sourceConfigDao.delete(it) }
+            prefs.replaceTombstones("sources", srcMerge.mergedTombstones)
+            if (srcMerge.upserts.isNotEmpty() && sourceConfigDao.getAllActive().isEmpty() && remote.sources.any { it.isActive }) {
+                val firstActiveId = srcMerge.upserts.firstOrNull { it.isActive }?.id ?: srcMerge.upserts.first().id
+                sourceConfigDao.setEnabled(firstActiveId, true)
+            }
+            sourcesAddedOrUpdated = srcMerge.upserts.size
+            sourcesDeleted = srcMerge.deletes.size
+            if (srcMerge.upserts.isNotEmpty() || srcMerge.deletes.isNotEmpty() || (remote.overwriteSources && remote.sources.isNotEmpty())) {
+                _sourcesChangedTick.value += 1
+            }
         }
 
         // 4. Skip intro/outro configs
@@ -730,8 +954,8 @@ class LanSyncEngine @Inject constructor(
             historiesDeleted = histMerge.deletes.size,
             watchlistAddedOrUpdated = wlMerge.upserts.size,
             watchlistDeleted = wlMerge.deletes.size,
-            sourcesAddedOrUpdated = srcMerge.upserts.size,
-            sourcesDeleted = srcMerge.deletes.size,
+            sourcesAddedOrUpdated = sourcesAddedOrUpdated,
+            sourcesDeleted = sourcesDeleted,
             homeSectionsUpdated = mergedSections != null
         )
     }
@@ -761,7 +985,7 @@ class LanSyncEngine @Inject constructor(
 
     private suspend fun handleHttpClient(socket: Socket) {
         socket.use { sock ->
-            sock.soTimeout = 10_000
+            sock.soTimeout = 25_000
             val input = BufferedInputStream(sock.getInputStream())
             val reqLine = readLineAscii(input) ?: return
             val parts = reqLine.split(" ")
@@ -779,7 +1003,7 @@ class LanSyncEngine @Inject constructor(
                     headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
                 }
             }
-            val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 8 * 1024 * 1024) ?: 0
+            val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 16 * 1024 * 1024) ?: 0
             val bodyBytes = if (contentLength > 0) {
                 val buf = ByteArray(contentLength)
                 var readTotal = 0
@@ -788,7 +1012,11 @@ class LanSyncEngine @Inject constructor(
                     if (n <= 0) break
                     readTotal += n
                 }
-                buf.copyOf(readTotal)
+                if (readTotal < contentLength) {
+                    writeHttpResponse(sock, 400, """{"error":"incomplete_body"}""")
+                    return
+                }
+                buf
             } else {
                 ByteArray(0)
             }
@@ -858,15 +1086,71 @@ class LanSyncEngine @Inject constructor(
                         writeHttpResponse(sock, 400, """{"error":"bad_payload"}""")
                         return
                     }
-                    syncMutex.withLock {
-                        applyRemoteSnapshot(remoteSnap)
+                    val remoteName = remoteSnap.deviceName.ifBlank { "家庭设备" }
+                    phaseResetJob?.cancel()
+                    _uiState.value = _uiState.value.copy(
+                        syncPhase = SyncPhase.RECEIVING,
+                        syncOverwriteMode = remoteSnap.overwriteSources,
+                        activeSyncPeerId = remoteSnap.deviceId,
+                        peerTransferStates = mapOf(remoteSnap.deviceId to PeerTransferStatus.TRANSFERRING),
+                        lastStatus = if (remoteSnap.overwriteSources) {
+                            "正在接收「$remoteName」覆盖同步的影视源…"
+                        } else {
+                            "正在与「$remoteName」双向同步…"
+                        }
+                    )
+                    if (remoteSnap.overwriteSources || remoteSnap.sources.isNotEmpty()) {
+                        emitBannerEvent(
+                            SyncBannerEvent(
+                                phase = SyncPhase.RECEIVING,
+                                title = if (remoteSnap.overwriteSources) "正在接收「$remoteName」的影视源覆盖…" else "正在接收来自「$remoteName」的同步…",
+                                subtitle = if (remoteSnap.sources.isNotEmpty()) "包含 ${remoteSnap.sources.size} 条影视源配置" else "双向对齐观看进度与追剧",
+                                sourceDeviceName = remoteName,
+                                isOverwriteSources = remoteSnap.overwriteSources
+                            ),
+                            autoClearMs = 0L
+                        )
+                    }
+                    val appliedSummary = syncMutex.withLock {
+                        val s = applyRemoteSnapshot(remoteSnap)
                         val replySnap = buildLocalSnapshot(overwriteSources = false)
                         writeHttpResponse(sock, 200, json.encodeToString(replySnap))
+                        s
                     }
+                    val hasSourceDelta = appliedSummary.sourcesAddedOrUpdated > 0 || appliedSummary.sourcesDeleted > 0
+                    val doneMsg = when {
+                        remoteSnap.overwriteSources -> "已接收「$remoteName」覆盖同步的影视源"
+                        hasSourceDelta -> "已从「$remoteName」同步 ${appliedSummary.sourcesAddedOrUpdated} 个影视源"
+                        else -> "已与「$remoteName」完成双向同步"
+                    }
+                    val detailSub = buildList {
+                        if (appliedSummary.sourcesAddedOrUpdated > 0) add("影视源 ${appliedSummary.sourcesAddedOrUpdated}")
+                        if (appliedSummary.watchlistAddedOrUpdated > 0) add("追剧 ${appliedSummary.watchlistAddedOrUpdated}")
+                        if (appliedSummary.historiesAddedOrUpdated > 0) add("进度 ${appliedSummary.historiesAddedOrUpdated}")
+                    }.joinToString(" · ").ifBlank { "已与家庭组保持一致" }
                     _uiState.value = _uiState.value.copy(
+                        syncPhase = SyncPhase.SUCCESS,
+                        activeSyncPeerId = null,
+                        peerTransferStates = mapOf(remoteSnap.deviceId to PeerTransferStatus.DONE),
+                        lastSyncSummary = appliedSummary,
                         lastSyncTimeMs = System.currentTimeMillis(),
-                        lastStatus = "已与 ${remoteSnap.deviceName.ifBlank { "家庭设备" }} 完成双向同步"
+                        lastStatus = doneMsg
                     )
+                    if (remoteSnap.overwriteSources || hasSourceDelta || appliedSummary.totalChanges > 0) {
+                        emitBannerEvent(
+                            SyncBannerEvent(
+                                phase = SyncPhase.SUCCESS,
+                                title = doneMsg,
+                                subtitle = detailSub,
+                                sourceDeviceName = remoteName,
+                                isOverwriteSources = remoteSnap.overwriteSources,
+                                sourcesUpdated = appliedSummary.sourcesAddedOrUpdated,
+                                totalChanges = appliedSummary.totalChanges
+                            ),
+                            autoClearMs = 3_800L
+                        )
+                    }
+                    schedulePhaseReset(2_800L)
                 }
 
                 method == "POST" && path == "/sync/handoff" -> {

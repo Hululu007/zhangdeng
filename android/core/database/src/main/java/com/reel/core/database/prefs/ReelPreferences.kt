@@ -346,6 +346,37 @@ class ReelPreferences @Inject constructor(
         }
     }
 
+    suspend fun removeTombstone(bucket: String, key: String) {
+        val clean = key.trim()
+        if (clean.isBlank()) return
+        removeTombstones(bucket, setOf(clean))
+    }
+
+    suspend fun removeTombstones(bucket: String, keys: Set<String>) {
+        val cleanedKeys = keys.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        if (cleanedKeys.isEmpty()) return
+        val prefKey = tombstoneKey(bucket)
+        context.reelDataStore.edit { prefs ->
+            val raw = prefs[prefKey].orEmpty()
+            if (raw.isBlank()) return@edit
+            val map = raw.split("\n").mapNotNull { line ->
+                val idx = line.lastIndexOf('\t')
+                if (idx <= 0) return@mapNotNull null
+                val k = line.substring(0, idx)
+                val ts = line.substring(idx + 1).toLongOrNull() ?: return@mapNotNull null
+                k to ts
+            }.toMap(LinkedHashMap())
+            var changed = false
+            for (k in cleanedKeys) {
+                if (map.remove(k) != null) changed = true
+            }
+            if (changed) {
+                val trimmed = map.entries.sortedByDescending { it.value }.take(300)
+                prefs[prefKey] = trimmed.joinToString("\n") { "${it.key}\t${it.value}" }
+            }
+        }
+    }
+
     suspend fun resetTvHomeSectionPrefs() {
         context.reelDataStore.edit { it.remove(Keys.TV_HOME_SECTION_PREFS) }
     }

@@ -12,8 +12,12 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.Alignment
+import kotlinx.coroutines.flow.drop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -36,6 +40,7 @@ import com.reel.core.source.spider.SpiderOverlaySilencer
 import com.reel.phone.navigation.ReelNavHost
 import com.reel.phone.player.PlayerActivity
 import com.reel.phone.share.SourceShareHelper
+import com.reel.phone.ui.me.FamilySyncGlobalBanner
 import com.reel.phone.update.AppUpdateChecker
 import com.reel.phone.update.AppUpdateInfo
 import android.widget.Toast
@@ -149,6 +154,14 @@ class MainActivity : ComponentActivity() {
             ReelTheme {
                 var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
                 val pendingInvite by lanSyncEngine.pendingIncomingInvite.collectAsState()
+                val syncBanner by lanSyncEngine.syncBannerEvent.collectAsState()
+
+                // Auto-refresh Home right after receiving newly synced sources from a family peer
+                LaunchedEffect(Unit) {
+                    lanSyncEngine.sourcesChangedTick.drop(1).collect {
+                        repository.onSourcesSyncedFromPeer(BuildConfig.TMDB_API_KEY)
+                    }
+                }
                 var downloadProgress by remember { mutableStateOf<Int?>(null) }
                 var downloadError by remember { mutableStateOf<String?>(null) }
                 var needsInstallPermission by remember { mutableStateOf(false) }
@@ -219,7 +232,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                ReelNavHost()
+                Box(Modifier.fillMaxSize()) {
+                    ReelNavHost()
+                    FamilySyncGlobalBanner(
+                        event = syncBanner,
+                        onDismiss = lanSyncEngine::dismissSyncBanner,
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
 
                 pendingSharedImport.value?.let { shared ->
                     val displayName = when (shared) {

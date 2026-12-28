@@ -69,8 +69,12 @@ import androidx.compose.ui.window.Dialog
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import com.reel.core.data.sync.SyncPhase
+import com.reel.core.player.TvDeviceTier
+import com.reel.core.player.TvHardwareProfile
 import com.reel.tv.ui.components.LanQrDialog
 import com.reel.tv.ui.components.TvActionButton
+import com.reel.tv.ui.components.TvFamilySyncVisualCard
 import com.reel.tv.ui.components.TvFocusCard
 import com.reel.tv.ui.components.TvFocusFillColor
 import com.reel.tv.ui.components.TvFontFamily
@@ -106,6 +110,11 @@ fun TvSettingsScreen(
     val activityContext = LocalContext.current
     var selectedCategory by remember { mutableStateOf(SettingsCategory.SOURCES) }
     var showLanDialog by remember { mutableStateOf(false) }
+    var confirmOverwriteSources by remember { mutableStateOf(false) }
+    val useLiteTvAnim = remember(activityContext) {
+        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
+            TvHardwareProfile.detect(activityContext).tier == TvDeviceTier.LOW_RAM_STB
+    }
     val categoryRequesters = remember { SettingsCategory.entries.associateWith { FocusRequester() } }
     val rightPaneFirstRequester = remember { FocusRequester() }
     val defaultLiveFocusRequester = remember { FocusRequester() }
@@ -423,6 +432,14 @@ fun TvSettingsScreen(
 
                     SettingsCategory.FAMILY_SYNC -> {
                         item { SubHeader("多端家庭无感同步（手机 / 平板 / TV）") }
+                        if (syncState.familyId.isNotBlank()) {
+                            item {
+                                TvFamilySyncVisualCard(
+                                    syncState = syncState,
+                                    useLiteTvAnim = useLiteTvAnim
+                                )
+                            }
+                        }
                         item {
                             val syncDesc = if (syncState.familyId.isNotBlank()) {
                                 "家庭码：${syncState.familyId} · 在线同组设备：${syncState.trustedPeers.size} 台（${syncState.lastStatus.ifBlank { "同 Wi-Fi 自动双向同步继续观看、追剧与影视源" }}）"
@@ -445,11 +462,25 @@ fun TvSettingsScreen(
                         }
                         if (syncState.familyId.isNotBlank()) {
                             item {
+                                val syncBtnLabel = when (syncState.syncPhase) {
+                                    SyncPhase.SYNCING -> if (syncState.syncOverwriteMode) "覆盖中..." else "同步中..."
+                                    SyncPhase.RECEIVING -> "接收中..."
+                                    SyncPhase.SUCCESS -> "✓ 已同步"
+                                    else -> "立即同步"
+                                }
                                 ActionSettingRow(
                                     title = "立即与家庭设备同步",
                                     description = "双向合并继续观看、追剧、影视源与首页板块（自动保留电视端短剧开关）",
-                                    buttonText = if (syncState.isSyncing) "同步中..." else "立即同步",
+                                    buttonText = syncBtnLabel,
                                     onClick = viewModel::triggerFamilySyncNow
+                                )
+                            }
+                            item {
+                                ActionSettingRow(
+                                    title = "以本机源覆盖全屋",
+                                    description = "用本机电视当前影视源替换同组在线手机与 Pad 的影视源（保留观看进度与追剧）",
+                                    buttonText = "覆盖全屋",
+                                    onClick = { confirmOverwriteSources = true }
                                 )
                             }
                             item {
@@ -578,6 +609,58 @@ fun TvSettingsScreen(
             statusMessage = state.statusMessage,
             onDismiss = { showLanDialog = false }
         )
+    }
+
+    if (confirmOverwriteSources) {
+        val confirmFocus = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            delay(80L)
+            runCatching { confirmFocus.requestFocus() }
+        }
+        Dialog(onDismissRequest = { confirmOverwriteSources = false }) {
+            Column(
+                modifier = Modifier
+                    .width(520.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(ReelColors.Ink2)
+                    .border(2.dp, ReelColors.Lamp.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+                    .padding(28.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Text(
+                    text = "以本机源覆盖全屋？",
+                    color = ReelColors.Paper,
+                    fontFamily = TvFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 26.sp
+                )
+                Text(
+                    text = "将使用本机电视当前的全部影视源覆盖同组内所有在线手机与 Pad（继续观看与追剧仍保留不丢失）。",
+                    color = ReelColors.BodyText,
+                    fontFamily = TvFontFamily,
+                    fontSize = 18.sp,
+                    lineHeight = 26.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.End)
+                ) {
+                    TvActionButton(
+                        text = "取消",
+                        onClick = { confirmOverwriteSources = false }
+                    )
+                    TvActionButton(
+                        text = "确认覆盖",
+                        primary = true,
+                        modifier = Modifier.focusRequester(confirmFocus),
+                        onClick = {
+                            confirmOverwriteSources = false
+                            viewModel.triggerFamilyOverwriteSources()
+                        }
+                    )
+                }
+            }
+        }
     }
 
     familyQrPayload?.let { payload ->

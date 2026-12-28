@@ -88,6 +88,17 @@ class TvSettingsViewModel @Inject constructor(
             }
     }
 
+    fun triggerFamilyOverwriteSources() = viewModelScope.launch {
+        statusFlow.value = "正在以本机影视源覆盖全屋..."
+        lanSyncEngine.syncWithAllPeers(overwriteSources = true)
+            .onSuccess {
+                statusFlow.value = lanSyncEngine.uiState.value.lastStatus.ifBlank { "已完成覆盖同步" }
+            }
+            .onFailure { err ->
+                statusFlow.value = "覆盖同步失败：${err.message ?: "请确认在同一 Wi-Fi"}"
+            }
+    }
+
     fun leaveFamilySync() = viewModelScope.launch {
         lanSyncEngine.leaveFamily()
         familyQrPayloadFlow.value = null

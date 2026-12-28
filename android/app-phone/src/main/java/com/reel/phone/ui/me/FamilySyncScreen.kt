@@ -3,12 +3,22 @@ package com.reel.phone.ui.me
 import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,8 +54,10 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.reel.core.data.sync.LanSyncEngine
 import com.reel.core.data.sync.LanSyncUiState
+import com.reel.core.data.sync.PeerTransferStatus
 import com.reel.core.data.sync.SyncDeviceType
 import com.reel.core.data.sync.SyncPeer
+import com.reel.core.data.sync.SyncPhase
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.phone.ui.motion.lamplitStaggeredEntrance
 import com.reel.phone.ui.sources.PortraitCaptureActivity
@@ -192,6 +204,7 @@ fun FamilySyncScreen(
     var showManualJoinDialog by remember { mutableStateOf(false) }
     var showOverwriteConfirm by remember { mutableStateOf(false) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
+    var invitedPeerIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val qrScanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         val raw = result.contents?.trim().orEmpty()
@@ -386,6 +399,9 @@ fun FamilySyncScreen(
                                     Text("手动输入家庭码与密钥加入", color = ReelColors.Dim, fontSize = 12.5.sp)
                                 }
                             } else {
+                                if (state.familyId.isNotBlank()) {
+                                    FamilySyncStageHero(state = state)
+                                }
                                 if (qrBitmap != null) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -422,22 +438,67 @@ fun FamilySyncScreen(
                                     }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    val btnSpin = if (state.isSyncing) {
+                                        val inf = rememberInfiniteTransition(label = "sync_btn_spin")
+                                        inf.animateFloat(
+                                            initialValue = 0f,
+                                            targetValue = 360f,
+                                            animationSpec = infiniteRepeatable(tween(850, easing = LinearEasing), RepeatMode.Restart),
+                                            label = "sync_btn_angle"
+                                        ).value
+                                    } else 0f
                                     Button(
                                         onClick = { viewModel.syncNow(overwriteSources = false) },
                                         enabled = !state.isSyncing,
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = ReelColors.Lamp,
+                                            containerColor = if (state.syncPhase == SyncPhase.SUCCESS) ReelColors.FastGreen else ReelColors.Lamp,
                                             contentColor = Color(0xFF16130F),
-                                            disabledContainerColor = ReelColors.Lamp.copy(alpha = 0.55f),
+                                            disabledContainerColor = ReelColors.Lamp.copy(alpha = 0.65f),
                                             disabledContentColor = Color(0xFF16130F)
                                         ),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text(
-                                            text = if (state.isSyncing) "同步中…" else "立即双向同步",
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
+                                        AnimatedContent(
+                                            targetState = state.syncPhase,
+                                            transitionSpec = {
+                                                (fadeIn(tween(140)) + scaleIn(initialScale = 0.86f)) togetherWith
+                                                    (fadeOut(tween(100)) + scaleOut(targetScale = 0.90f))
+                                            },
+                                            label = "sync_btn_content"
+                                        ) { phase ->
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                when (phase) {
+                                                    SyncPhase.SYNCING, SyncPhase.RECEIVING -> Icon(
+                                                        Icons.Default.Sync,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = btnSpin }
+                                                    )
+                                                    SyncPhase.SUCCESS -> Icon(
+                                                        Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    else -> Icon(
+                                                        Icons.Default.Sync,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = when (phase) {
+                                                        SyncPhase.SYNCING -> if (state.syncOverwriteMode) "覆盖同步中…" else "同步中…"
+                                                        SyncPhase.RECEIVING -> "接收同步中…"
+                                                        SyncPhase.SUCCESS -> "已同步完成"
+                                                        else -> "立即双向同步"
+                                                    },
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -458,10 +519,20 @@ fun FamilySyncScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    TextButton(onClick = { showOverwriteConfirm = true }) {
-                                        Text("以本机源覆盖全屋", color = ReelColors.Lamp, fontSize = 12.5.sp)
+                                    TextButton(
+                                        enabled = !state.isSyncing,
+                                        onClick = { showOverwriteConfirm = true }
+                                    ) {
+                                        Text(
+                                            text = if (state.isSyncing && state.syncOverwriteMode) "正在覆盖全屋…" else "以本机源覆盖全屋",
+                                            color = if (state.isSyncing) ReelColors.Lamp.copy(alpha = 0.55f) else ReelColors.Lamp,
+                                            fontSize = 12.5.sp
+                                        )
                                     }
-                                    TextButton(onClick = { showLeaveConfirm = true }) {
+                                    TextButton(
+                                        enabled = !state.isSyncing,
+                                        onClick = { showLeaveConfirm = true }
+                                    ) {
                                         Text("退出家庭组", color = ReelColors.Dim, fontSize = 12.5.sp)
                                     }
                                 }
@@ -528,6 +599,7 @@ fun FamilySyncScreen(
                             trusted = true,
                             isSelf = false,
                             isOnline = peer.deviceId in onlineIds,
+                            transferStatus = state.peerTransferStates[peer.deviceId],
                             modifier = Modifier.animateItem()
                         )
                     }
@@ -544,13 +616,22 @@ fun FamilySyncScreen(
                         )
                     }
                     items(state.nearbyPeers, key = { "near_${it.deviceId}" }) { peer ->
+                        val isInvited = peer.deviceId in invitedPeerIds
                         PeerRowCard(
                             peer = peer,
                             trusted = false,
                             isSelf = false,
                             isOnline = true,
+                            isInvitedRecently = isInvited,
                             onInvite = if (state.familyId.isNotBlank()) {
-                                { viewModel.invitePeer(peer) }
+                                {
+                                    invitedPeerIds = invitedPeerIds + peer.deviceId
+                                    viewModel.invitePeer(peer)
+                                    scope.launch {
+                                        kotlinx.coroutines.delay(4_500L)
+                                        invitedPeerIds = invitedPeerIds - peer.deviceId
+                                    }
+                                }
                             } else null,
                             modifier = Modifier.animateItem()
                         )
@@ -718,6 +799,8 @@ private fun PeerRowCard(
     trusted: Boolean,
     isSelf: Boolean = false,
     isOnline: Boolean = true,
+    transferStatus: PeerTransferStatus? = null,
+    isInvitedRecently: Boolean = false,
     onInvite: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -726,14 +809,76 @@ private fun PeerRowCard(
         SyncDeviceType.TABLET -> Icons.Default.TabletAndroid
         SyncDeviceType.PHONE -> Icons.Default.PhoneAndroid
     }
+    val isTransferring = transferStatus == PeerTransferStatus.TRANSFERRING
+    val isDone = transferStatus == PeerTransferStatus.DONE
+    val isFailed = transferStatus == PeerTransferStatus.FAILED
+
     val statusDotColor = if (isOnline) Color(0xFF4CAF50) else ReelColors.Faint
     val statusTextColor = if (isOnline) Color(0xFF9CC49A) else ReelColors.Dim
     val addressText = if (peer.port > 0 && peer.host.contains(".")) "${peer.host}:${peer.port}" else peer.host
 
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isTransferring -> ReelColors.Lamp.copy(alpha = 0.85f)
+            isDone -> ReelColors.FastGreen.copy(alpha = 0.72f)
+            isFailed -> ReelColors.LiveRed.copy(alpha = 0.65f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(220),
+        label = "peer_card_border"
+    )
+
+    val dotPulseScale = if (isOnline) {
+        val inf = rememberInfiniteTransition(label = "peer_dot_pulse_${peer.deviceId}")
+        inf.animateFloat(
+            initialValue = 0.86f,
+            targetValue = 1.22f,
+            animationSpec = infiniteRepeatable(tween(1300, easing = LinearEasing), RepeatMode.Reverse),
+            label = "peer_dot_scale"
+        ).value
+    } else 1f
+
+    val sheenProgress = if (isTransferring) {
+        val inf = rememberInfiniteTransition(label = "peer_sheen_${peer.deviceId}")
+        inf.animateFloat(
+            initialValue = -0.3f,
+            targetValue = 1.3f,
+            animationSpec = infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Restart),
+            label = "peer_sheen_t"
+        ).value
+    } else -1f
+
+    val miniSpin = if (isTransferring) {
+        val inf = rememberInfiniteTransition(label = "peer_spin_${peer.deviceId}")
+        inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(800, easing = LinearEasing), RepeatMode.Restart),
+            label = "peer_spin_angle"
+        ).value
+    } else 0f
+
     Surface(
         color = ReelColors.Ink2,
         shape = RoundedCornerShape(12.dp),
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.2.dp, borderColor, RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .drawWithContent {
+                drawContent()
+                if (isTransferring && sheenProgress >= -0.3f) {
+                    val centerX = size.width * sheenProgress
+                    val bandW = size.width * 0.36f
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(Color.Transparent, ReelColors.Lamp.copy(alpha = 0.16f), Color.Transparent),
+                            start = Offset(centerX - bandW / 2f, 0f),
+                            end = Offset(centerX + bandW / 2f, size.height)
+                        )
+                    )
+                }
+            }
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -743,7 +888,12 @@ private fun PeerRowCard(
             Icon(
                 icon,
                 contentDescription = null,
-                tint = if (trusted && isOnline) ReelColors.Lamp else ReelColors.Dim
+                tint = when {
+                    isDone -> ReelColors.FastGreen
+                    isTransferring -> ReelColors.Lamp
+                    trusted && isOnline -> ReelColors.Lamp
+                    else -> ReelColors.Dim
+                }
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
@@ -766,6 +916,10 @@ private fun PeerRowCard(
                         Box(
                             modifier = Modifier
                                 .size(7.dp)
+                                .graphicsLayer {
+                                    scaleX = dotPulseScale
+                                    scaleY = dotPulseScale
+                                }
                                 .clip(CircleShape)
                                 .background(statusDotColor)
                         )
@@ -783,31 +937,81 @@ private fun PeerRowCard(
             if (onInvite != null) {
                 Button(
                     onClick = onInvite,
+                    enabled = !isInvitedRecently,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ReelColors.Lamp,
-                        contentColor = ReelColors.LampInk
+                        contentColor = ReelColors.LampInk,
+                        disabledContainerColor = ReelColors.Lamp.copy(alpha = 0.25f),
+                        disabledContentColor = ReelColors.Lamp
                     ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.height(32.dp)
                 ) {
-                    Text("邀请入组", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    AnimatedContent(
+                        targetState = isInvitedRecently,
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(120)) },
+                        label = "invite_btn_state"
+                    ) { invited ->
+                        Text(
+                            text = if (invited) "已发邀请…" else "邀请入组",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
                 }
             } else {
-                Text(
-                    text = when {
-                        isSelf -> "当前设备"
-                        trusted -> "已入组"
-                        else -> "未配对"
+                AnimatedContent(
+                    targetState = transferStatus,
+                    transitionSpec = {
+                        (fadeIn(tween(150)) + scaleIn(initialScale = 0.8f)) togetherWith
+                            (fadeOut(tween(100)) + scaleOut(targetScale = 0.85f))
                     },
-                    color = when {
-                        isSelf -> ReelColors.Lamp
-                        trusted && isOnline -> Color(0xFF9CC49A)
-                        else -> ReelColors.Dim
-                    },
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
+                    label = "peer_transfer_badge"
+                ) { st ->
+                    when (st) {
+                        PeerTransferStatus.TRANSFERRING -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Sync,
+                                contentDescription = null,
+                                tint = ReelColors.Lamp,
+                                modifier = Modifier.size(14.dp).graphicsLayer { rotationZ = miniSpin }
+                            )
+                            Text("传输中", color = ReelColors.Lamp, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        PeerTransferStatus.DONE -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = null,
+                                tint = ReelColors.FastGreen,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text("已同步", color = ReelColors.FastGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        PeerTransferStatus.FAILED -> Text("未连通", color = ReelColors.LiveRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        else -> Text(
+                            text = when {
+                                isSelf -> "当前设备"
+                                trusted -> "已入组"
+                                else -> "未配对"
+                            },
+                            color = when {
+                                isSelf -> ReelColors.Lamp
+                                trusted && isOnline -> Color(0xFF9CC49A)
+                                else -> ReelColors.Dim
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
         }
     }

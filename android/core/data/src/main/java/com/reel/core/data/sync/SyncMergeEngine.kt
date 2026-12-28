@@ -152,7 +152,8 @@ object SyncMergeEngine {
         remote: List<SyncSourceRecord>,
         localTombstones: Map<String, Long>,
         remoteTombstones: Map<String, Long>,
-        overwriteSources: Boolean = false
+        overwriteSources: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
     ): SourceMergeResult {
         // Empty-device safety lock: a freshly installed device with zero sources and zero tombstones
         // must NEVER clear an existing device's sources.
@@ -161,12 +162,20 @@ object SyncMergeEngine {
         }
 
         if (overwriteSources && remote.isNotEmpty()) {
-            val remoteIds = remote.map { it.id }.toSet()
+            val overwrittenFps = remote.map { it.fingerprint }.toSet()
+            val mergedAllTombstones = mergeTombstones(localTombstones, remoteTombstones)
+            val maxClearedTombstoneTs = overwrittenFps.mapNotNull { mergedAllTombstones[it] }.maxOrNull() ?: 0L
+            val minFreshTs = maxOf(nowMs, maxClearedTombstoneTs + 1L)
+            val refreshedRemote = remote.map { r ->
+                if (r.updatedAt < minFreshTs) r.copy(updatedAt = minFreshTs) else r
+            }
+            val remoteIds = refreshedRemote.map { it.id }.toSet()
             val deletes = local.map { it.id }.filterNot { it in remoteIds }
+            val cleanedTombstones = mergedAllTombstones.filterKeys { it !in overwrittenFps }
             return SourceMergeResult(
-                upserts = remote,
+                upserts = refreshedRemote,
                 deletes = deletes,
-                mergedTombstones = mergeTombstones(localTombstones, remoteTombstones)
+                mergedTombstones = cleanedTombstones
             )
         }
 

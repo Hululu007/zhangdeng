@@ -57,14 +57,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.reel.core.data.MediaRepository
 import com.reel.core.data.sync.LanSyncEngine
+import com.reel.core.data.sync.SyncBannerEvent
 import com.reel.core.data.sync.SyncDeviceType
 import com.reel.core.database.prefs.ReelPreferences
 import com.reel.core.designsystem.theme.ReelColors
 import com.reel.core.designsystem.theme.ReelTheme
 import com.reel.core.model.WatchHistory
+import com.reel.core.player.TvDeviceTier
+import com.reel.core.player.TvHardwareProfile
 import com.reel.core.source.spider.SpiderOverlaySilencer
 import com.reel.tv.player.TvVodPlayerActivity
 import com.reel.tv.ui.components.TvDestination
+import com.reel.tv.ui.components.TvGlobalSyncBanner
+import kotlinx.coroutines.flow.drop
 import com.reel.tv.ui.components.TvNavRail
 import com.reel.tv.ui.components.TvNavRailCollapsedWidth
 import com.reel.tv.ui.detail.TvDetailScreen
@@ -184,11 +189,22 @@ class MainTvActivity : ComponentActivity() {
         setContent {
             ReelTheme {
                 val pendingInvite by lanSyncEngine.pendingIncomingInvite.collectAsState()
+                val syncBanner by lanSyncEngine.syncBannerEvent.collectAsState()
                 val elderMode by prefs.tvElderModeEnabled.collectAsState(initial = false)
+                val useLiteTvAnim = remember {
+                    android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
+                        TvHardwareProfile.detect(this@MainTvActivity).tier == TvDeviceTier.LOW_RAM_STB
+                }
                 val effectiveDensity = remember(targetDensity, elderMode) {
                     Density(density = targetDensity, fontScale = if (elderMode) 1.15f else 1.0f)
                 }
                 val tvScope = rememberCoroutineScope()
+                // Auto-refresh TV Home right after receiving newly synced sources from a family peer
+                LaunchedEffect(Unit) {
+                    lanSyncEngine.sourcesChangedTick.drop(1).collect {
+                        repository.onSourcesSyncedFromPeer(BuildConfig.TMDB_API_KEY)
+                    }
+                }
                 LaunchedEffect(Unit) {
                     lanSyncEngine.incomingHandoff.collect { req ->
                         repository.saveWatchProgress(
@@ -236,6 +252,8 @@ class MainTvActivity : ComponentActivity() {
                 ) {
                     TvAppRoot(
                         prefs = prefs,
+                        syncBanner = syncBanner,
+                        useLiteTvAnim = useLiteTvAnim,
                         remoteSearchCommand = remoteSearchCommandState.value,
                         registerScreenKeyHandler = { activeScreenKeyHandler = it },
                         registerGlobalBackHandler = { globalBackHandler = it },
@@ -358,6 +376,8 @@ class MainTvActivity : ComponentActivity() {
 @Composable
 private fun TvAppRoot(
     prefs: ReelPreferences,
+    syncBanner: SyncBannerEvent? = null,
+    useLiteTvAnim: Boolean = false,
     remoteSearchCommand: Pair<Long, String>? = null,
     registerScreenKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit,
     registerGlobalBackHandler: (() -> Boolean) -> Unit,
@@ -560,6 +580,12 @@ private fun TvAppRoot(
                     },
                     onRailFocusChanged = { isRailFocused = it },
                     railFocusRequester = railFocusRequester
+                )
+
+                TvGlobalSyncBanner(
+                    event = syncBanner,
+                    useLiteTvAnim = useLiteTvAnim,
+                    modifier = Modifier.align(Alignment.TopCenter)
                 )
             }
 

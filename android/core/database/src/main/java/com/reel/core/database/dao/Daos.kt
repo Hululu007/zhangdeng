@@ -186,6 +186,9 @@ interface SourceConfigDao {
     @Query("UPDATE source_configs SET isActive = :enabled WHERE id = :id")
     suspend fun setEnabled(id: String, enabled: Boolean)
 
+    @Query("UPDATE source_configs SET updatedAt = :updatedAt WHERE id = :id")
+    suspend fun touchUpdatedAt(id: String, updatedAt: Long)
+
     @Query("DELETE FROM source_configs WHERE id = :id")
     suspend fun delete(id: String)
 }
